@@ -1,0 +1,228 @@
+<!doctype html>
+<html lang="pt">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>PassaNoExame — Treina com exames reais e passa no exame</title>
+<meta name="description" content="Exames nacionais da 6ª, 9ª e 12ª classe com relógio, nota de 0 a 20 e resolução explicada. App para Android, iPhone e Windows. 1 exame grátis por disciplina.">
+<meta name="theme-color" content="#0a7a5a" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0b1512" media="(prefers-color-scheme: dark)">
+<meta property="og:title" content="PassaNoExame">
+<meta property="og:description" content="Treina com exames reais e passa no exame. 6ª, 9ª e 12ª classe.">
+<meta property="og:image" content="icon-512.png">
+<link rel="icon" href="icon.png">
+<link rel="apple-touch-icon" href="icon.png">
+<style>
+:root{--g:#0a7a5a;--g1:#065a45;--g2:#10b981;--acc:#ffb703;--acc2:#fb8500;--bg:#f2f6f4;--card:#fff;--card2:#f7faf9;--tx:#10201a;--mut:#5b6e66;--line:#e3ebe7;--tint:#e6f6ef;--sh:0 1px 2px rgba(16,32,26,.05),0 8px 24px rgba(16,32,26,.08);--r:20px}
+@media (prefers-color-scheme:dark){:root{--bg:#0b1512;--card:#13211c;--card2:#182a24;--tx:#e8f3ee;--mut:#9db3aa;--line:#22362f;--tint:#123328;--sh:0 1px 2px rgba(0,0,0,.3),0 8px 24px rgba(0,0,0,.35)}}
+*{box-sizing:border-box}
+html{-webkit-text-size-adjust:100%;scroll-behavior:smooth}
+body{margin:0;font-family:system-ui,-apple-system,"Segoe UI",Roboto,"Noto Sans",sans-serif;background:var(--bg);color:var(--tx);line-height:1.5}
+a{color:inherit}
+.wrap{max-width:980px;margin:0 auto;padding:0 18px}
+header.hero{background:linear-gradient(150deg,var(--g1),var(--g) 55%,var(--g2));color:#fff;padding:22px 0 78px;position:relative;overflow:hidden}
+header.hero:after{content:"";position:absolute;right:-120px;top:-120px;width:360px;height:360px;border-radius:50%;background:radial-gradient(circle,rgba(255,183,3,.35),transparent 70%)}
+.top{display:flex;align-items:center;gap:10px;font-weight:800;font-size:18px}
+.top img{width:34px;height:34px;border-radius:9px}
+.hero-in{display:flex;flex-direction:column;align-items:center;text-align:center;margin-top:26px;position:relative;z-index:1}
+.hero-in .ic{width:104px;height:104px;border-radius:26px;box-shadow:0 10px 30px rgba(0,0,0,.25)}
+h1{font-size:clamp(30px,8vw,48px);line-height:1.1;margin:18px 0 8px;letter-spacing:-.5px}
+.tag{font-size:clamp(17px,4.5vw,22px);opacity:.95;margin:0 0 14px;max-width:560px}
+.pills{display:flex;flex-wrap:wrap;gap:8px;justify-content:center}
+.pill{background:rgba(255,255,255,.16);border:1px solid rgba(255,255,255,.25);border-radius:99px;padding:6px 12px;font-size:14px;font-weight:600}
+.chooser{background:var(--card);border-radius:24px;box-shadow:var(--sh);margin:-56px auto 0;position:relative;z-index:2;padding:20px;max-width:640px}
+.chooser h2{margin:0 0 4px;font-size:22px;text-align:center}
+.detected{text-align:center;color:var(--mut);font-size:14px;margin:0 0 12px;min-height:21px}
+.tabs{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;background:var(--card2);border:1px solid var(--line);border-radius:16px;padding:5px}
+.tabs button{border:0;background:transparent;color:var(--tx);font:inherit;font-weight:700;font-size:15px;padding:11px 4px;border-radius:12px;cursor:pointer;display:flex;flex-direction:column;align-items:center;gap:2px}
+.tabs button span{font-size:22px;line-height:1}
+.tabs button[aria-selected=true]{background:var(--g);color:#fff;box-shadow:0 4px 12px rgba(10,122,90,.3)}
+.panel{padding-top:16px}
+.panel[hidden]{display:none}
+.btn{display:flex;align-items:center;justify-content:center;gap:10px;width:100%;text-decoration:none;border-radius:16px;padding:16px 18px;font-weight:800;font-size:18px;border:0;cursor:pointer;text-align:center}
+.btn.pri{background:linear-gradient(135deg,var(--acc),var(--acc2));color:#2a1600;box-shadow:0 6px 18px rgba(251,133,0,.32)}
+.btn.sec{background:var(--tint);color:var(--g);border:1.5px solid var(--g);font-size:16px;padding:13px 16px;margin-top:10px}
+@media (prefers-color-scheme:dark){.btn.sec{color:#6ee7b7;border-color:#2f8f6f}}
+.btn small{display:block;font-weight:600;font-size:13px;opacity:.8}
+ol.steps{list-style:none;counter-reset:s;padding:0;margin:16px 0 0}
+ol.steps li{counter-increment:s;position:relative;padding:4px 0 12px 44px;min-height:40px}
+ol.steps li:before{content:counter(s);position:absolute;left:0;top:0;width:32px;height:32px;border-radius:50%;background:var(--tint);color:var(--g);font-weight:800;display:flex;align-items:center;justify-content:center}
+@media (prefers-color-scheme:dark){ol.steps li:before{color:#6ee7b7}}
+.note{background:var(--card2);border:1px solid var(--line);border-left:4px solid var(--acc);border-radius:12px;padding:10px 12px;font-size:14px;color:var(--mut);margin-top:6px}
+.note b{color:var(--tx)}
+section{padding:46px 0 0}
+section h2{font-size:clamp(24px,6vw,32px);margin:0 0 6px;letter-spacing:-.3px}
+.lead{color:var(--mut);margin:0 0 18px}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:12px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:var(--r);padding:16px;box-shadow:var(--sh)}
+.card .e{font-size:28px;line-height:1}
+.card h3{margin:8px 0 4px;font-size:17px}
+.card p{margin:0;color:var(--mut);font-size:15px}
+.soon{display:inline-block;background:var(--acc);color:#2a1600;font-weight:800;font-size:12px;border-radius:99px;padding:2px 8px;vertical-align:middle}
+.price{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+@media (max-width:520px){.price{grid-template-columns:1fr}}
+.price .card{text-align:center;padding:22px 16px}
+.big{font-size:44px;font-weight:900;line-height:1.05;color:var(--g)}
+@media (prefers-color-scheme:dark){.big{color:#34d399}}
+.price .gold .big{color:var(--acc2)}
+.pay{display:flex;gap:8px;justify-content:center;margin-top:10px;flex-wrap:wrap}
+.pay span{border-radius:10px;padding:6px 12px;font-weight:800;font-size:14px;color:#fff}
+.mp{background:#e11d2a}.em{background:#f28c00}
+.vids{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:14px}
+.vid{background:var(--card);border:1px solid var(--line);border-radius:var(--r);overflow:hidden;box-shadow:var(--sh)}
+.vid video{display:block;width:100%;aspect-ratio:9/16;background:#0a3d2f;object-fit:cover}
+.vid p{margin:0;padding:10px 12px;font-weight:700;font-size:15px}
+.vid p small{display:block;color:var(--mut);font-weight:500}
+details{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:0 16px;margin-bottom:10px}
+summary{cursor:pointer;font-weight:700;padding:14px 0;list-style:none;display:flex;justify-content:space-between;gap:10px}
+summary::-webkit-details-marker{display:none}
+summary:after{content:"+";font-size:22px;line-height:1;color:var(--g);font-weight:800}
+details[open] summary:after{content:"−"}
+details p{margin:0 0 14px;color:var(--mut)}
+footer{margin-top:52px;background:var(--card);border-top:1px solid var(--line);padding:24px 0 34px;font-size:15px}
+footer .wrap{display:flex;flex-wrap:wrap;gap:12px 22px;align-items:center;justify-content:space-between}
+footer nav{display:flex;gap:18px;flex-wrap:wrap}
+footer a{color:var(--g);font-weight:700;text-decoration:none}
+@media (prefers-color-scheme:dark){footer a{color:#6ee7b7}}
+.wa{display:inline-flex;align-items:center;gap:6px}
+@media (max-width:560px){.grid{grid-template-columns:repeat(2,1fr);gap:10px}.grid .card{padding:12px}.card .e{font-size:24px}.card h3{font-size:15px;line-height:1.25}.card p{font-size:13.5px;line-height:1.4}.vids{grid-template-columns:repeat(2,1fr);gap:10px}.vid p{font-size:13.5px;padding:8px 10px}}
+.fab{position:fixed;left:50%;transform:translateX(-50%);bottom:14px;z-index:9;width:min(92vw,420px);opacity:0;pointer-events:none;transition:opacity .25s}
+.fab.on{opacity:1;pointer-events:auto}
+@media (min-width:900px){.fab{display:none}}
+</style>
+</head>
+<body>
+<header class="hero">
+  <div class="wrap">
+    <div class="top"><img src="icon.png" alt="" width="34" height="34">PassaNoExame</div>
+    <div class="hero-in">
+      <img class="ic" src="icon-512.png" alt="Ícone do PassaNoExame" width="104" height="104">
+      <h1>PassaNoExame</h1>
+      <p class="tag">Treina com exames reais e passa no exame</p>
+      <div class="pills"><span class="pill">6ª, 9ª, 12ª e Admissão</span><span class="pill">296 exames</span><span class="pill">Nota de 0 a 20</span><span class="pill">1 grátis por disciplina</span></div>
+    </div>
+  </div>
+</header>
+
+<main class="wrap">
+  <div class="chooser" id="baixar">
+    <h2>Qual é o teu aparelho?</h2>
+    <p class="detected" id="det"></p>
+    <div class="tabs" role="tablist">
+      <button role="tab" id="t-and" aria-controls="p-and" aria-selected="true"><span>🤖</span>Android</button>
+      <button role="tab" id="t-ios" aria-controls="p-ios" aria-selected="false"><span>🍏</span>iPhone</button>
+      <button role="tab" id="t-pc" aria-controls="p-pc" aria-selected="false"><span>💻</span>Computador</button>
+    </div>
+
+    <div class="panel" id="p-and" role="tabpanel" aria-labelledby="t-and">
+      <a class="btn pri" href="https://github.com/zanogey/zanogey.github.io/releases/download/v1.6.2/PassaNoExame-v1.6.2.apk" download>⬇️ Baixar APK (129 MB)</a>
+      <ol class="steps">
+        <li><b>Permite instalar de fontes desconhecidas.</b> Quando o telemóvel perguntar, toca em <i>Definições</i> e ativa <i>Permitir desta fonte</i>.</li>
+        <li><b>Abre o ficheiro</b> PassaNoExame-v1.6.2.apk (nas notificações ou na pasta Transferências).</li>
+        <li><b>Toca em Instalar</b> e espera um pouco.</li>
+        <li><b>Abre o PassaNoExame</b> e entra com o teu número de telefone.</li>
+      </ol>
+      <p class="note"><b>Já tens o ExameJá?</b> Esta versão atualiza o ExameJá antigo. As tuas compras continuam na tua conta.</p>
+    </div>
+
+    <div class="panel" id="p-ios" role="tabpanel" aria-labelledby="t-ios" hidden>
+      <a class="btn pri" href="app/">📲 Abrir no iPhone</a>
+      <ol class="steps">
+        <li><b>Abre esta página no Safari</b> e toca em <i>Abrir no iPhone</i>.</li>
+        <li><b>Toca em Partilhar</b> (o quadrado com a seta para cima, em baixo).</li>
+        <li><b>Escolhe “Adicionar ao ecrã principal”</b> e toca em <i>Adicionar</i>.</li>
+      </ol>
+      <p class="note">O ícone do PassaNoExame aparece no ecrã principal, como uma app.</p>
+    </div>
+
+    <div class="panel" id="p-pc" role="tabpanel" aria-labelledby="t-pc" hidden>
+      <a class="btn pri" href="files/PassaNoExame-Windows.zip" download>⬇️ Baixar para Windows (.zip)<small id="zipsz">Windows 10 e 11 · 64 bits · 2,9 MB</small></a>
+      <ol class="steps">
+        <li><b>Baixa o ficheiro .zip</b> e abre a pasta Transferências.</li>
+        <li><b>Extrai o ZIP:</b> botão direito › <i>Extrair tudo…</i></li>
+        <li><b>Abre PassaNoExame.exe.</b> Se aparecer “O Windows protegeu o seu PC”, clica em <i>Mais informações</i> › <i>Executar mesmo assim</i>.</li>
+        <li><b>Entra com o teu número</b> e senha. A conta é a mesma do telemóvel.</li>
+      </ol>
+      <a class="btn sec" href="app/">🌐 Abrir no navegador</a>
+      <p class="note">No Chrome ou no Edge, também podes clicar no ícone <b>“Instalar app”</b> na barra de endereço. Mac e Linux: usa o navegador.</p>
+    </div>
+  </div>
+
+  <section id="funcionalidades">
+    <h2>Funcionalidades</h2>
+    <p class="lead">Tudo o que precisas para treinar a sério, no telemóvel ou no computador.</p>
+    <div class="grid">
+      <div class="card"><div class="e">📝</div><h3>Exames nacionais reais</h3><p>186 exames: 6ª classe (2023–2025), 9ª classe (2025), 12ª classe (2013–2025) e arquivo da 10ª.</p></div>
+      <div class="card"><div class="e">⏱️</div><h3>Simulado com relógio</h3><p>Responde como no dia do exame e vê a tua nota de 0 a 20 no fim.</p></div>
+      <div class="card"><div class="e">💡</div><h3>Resolução explicada</h3><p>Cada pergunta com a explicação da resposta certa (exames oficiais, resolução da equipa PassaNoExame).</p></div>
+      <div class="card"><div class="e">💬</div><h3>Explicador com IA grátis</h3><p>Tira dúvidas sobre as perguntas: 15 perguntas por dia, grátis.</p></div>
+      <div class="card"><div class="e">🧠</div><h3>Treinador inteligente</h3><p>Sugere o próximo exame com base nas tuas notas e na data do exame.</p></div>
+      <div class="card"><div class="e">🔁</div><h3>Revisão dos erros</h3><p>As perguntas que erraste voltam com repetição espaçada: 1, 3 e 7 dias depois.</p></div>
+      <div class="card"><div class="e">📅</div><h3>Calendário 2026</h3><p>Datas dos exames, plano de estudo e alertas no telemóvel.</p></div>
+      <div class="card"><div class="e">📊</div><h3>Estatísticas</h3><p>A tua média, a melhor nota por disciplina e os últimos simulados.</p></div>
+      <div class="card"><div class="e">🔥</div><h3>Sequência de dias</h3><p>Um simulado por dia mantém a tua sequência. Estudar vira hábito.</p></div>
+      <div class="card"><div class="e">🎓</div><h3>Registo do aluno</h3><p>A tua conta com o teu número: compras e progresso ficam guardados.</p></div>
+      <div class="card"><div class="e">🌙</div><h3>Modo escuro</h3><p>Para estudares à noite sem cansar a vista.</p></div>
+      <div class="card"><div class="e">🏛️</div><h3>Admissão às universidades</h3><p>110 exames de admissão (2020–2025): UEM, UP e associadas, UniSave e institutos. Exames oficiais com resolução da equipa PassaNoExame.</p></div>
+    </div>
+  </section>
+
+  <section id="preco">
+    <h2>Preço</h2>
+    <p class="lead">Começa grátis. Paga só os exames que quiseres.</p>
+    <div class="price">
+      <div class="card"><div class="big">Grátis</div><h3>1 exame por disciplina</h3><p>Em cada disciplina, um exame completo é grátis.</p></div>
+      <div class="card gold"><div class="big">10 MT</div><h3>por exame</h3><p>Desbloqueio automático, logo depois do pagamento. Fica na tua conta durante 1 ano.</p><div class="pay"><span class="mp">M-Pesa</span><span class="em">e-Mola</span></div></div>
+    </div>
+  </section>
+
+  <section id="videos">
+    <h2>Vídeos</h2>
+    <p class="lead">Aprende a usar o PassaNoExame em menos de 2 minutos.</p>
+    <div class="vids">
+      <div class="vid"><video controls preload="none" playsinline poster="videos/01-o-que-e.jpg"><source src="videos/01-o-que-e.mp4" type="video/mp4"></video><p>O que é o PassaNoExame<small data-d="01"></small></p></div>
+      <div class="vid"><video controls preload="none" playsinline poster="videos/02-simulado-e-nota.jpg"><source src="videos/02-simulado-e-nota.mp4" type="video/mp4"></video><p>Como fazer um simulado e ver a nota<small data-d="02"></small></p></div>
+      <div class="vid"><video controls preload="none" playsinline poster="videos/03-desbloquear-10mt.jpg"><source src="videos/03-desbloquear-10mt.mp4" type="video/mp4"></video><p>Desbloquear um exame por 10 MT<small data-d="03"></small></p></div>
+      <div class="vid"><video controls preload="none" playsinline poster="videos/04-treinador-erros-calendario.jpg"><source src="videos/04-treinador-erros-calendario.mp4" type="video/mp4"></video><p>Treinador, erros e calendário<small data-d="04"></small></p></div>
+      <div class="vid"><video controls preload="none" playsinline poster="videos/05-instalar.jpg"><source src="videos/05-instalar.mp4" type="video/mp4"></video><p>Instalar no Android, iPhone e Windows<small data-d="05"></small></p></div>
+    </div>
+  </section>
+
+  <section id="faq">
+    <h2>Perguntas frequentes</h2>
+    <details><summary>Os exames são oficiais?</summary><p>Sim. São os exames oficiais do Ministério da Educação (6.ª, 9.ª e 12.ª classe) e os exames oficiais de admissão das universidades e institutos. As resoluções e explicações são preparadas pela equipa PassaNoExame, conferidas com o guia oficial sempre que existe. Se encontrares um erro, avisa-nos no WhatsApp.</p></details>
+    <details><summary>Como pago um exame?</summary><p>Toca num exame com cadeado, escolhe M-Pesa ou e-Mola e toca em <b>Pagar 10 MT</b>. Segue os passos da página de pagamento e confirma no telemóvel com o teu PIN.</p></details>
+    <details><summary>Preciso de enviar o comprovativo?</summary><p>Não. O pagamento é automático: quando é confirmado, o exame abre sozinho na app. Não precisas de mandar mensagem nem código.</p></details>
+    <details><summary>Se trocar de telemóvel, perco as compras?</summary><p>Não. As compras ficam na tua conta. No telemóvel novo, entra com o mesmo número e a mesma senha.</p></details>
+    <details><summary>Quantos exames são grátis?</summary><p>Um exame por disciplina é grátis. Os outros custam 10 MT cada.</p></details>
+    <details><summary>Funciona no computador?</summary><p>Sim. No Windows 10 ou 11 baixa a versão para Windows. Em qualquer computador também podes abrir no navegador.</p></details>
+  </section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <span>© 2026 PassaNoExame</span>
+    <nav><a href="app/">Termos</a><a class="wa" href="https://wa.me/258842675456">💬 Ajuda no WhatsApp</a><a href="app/">Abrir a app</a></nav>
+  </div>
+</footer>
+
+<a class="btn pri fab" id="fab" href="#baixar">⬇️ Baixar o PassaNoExame</a>
+
+<script>
+(function(){
+  var ua=navigator.userAgent||"",dev="pc",lab="computador";
+  if(/android/i.test(ua)){dev="and";lab="Android"}
+  else if(/iPhone|iPad|iPod/i.test(ua)||(/Macintosh/.test(ua)&&navigator.maxTouchPoints>1)){dev="ios";lab="iPhone / iPad"}
+  else if(/Windows/i.test(ua)){lab="computador Windows"}
+  var det=document.getElementById("det");
+  function show(d){["and","ios","pc"].forEach(function(k){var t=document.getElementById("t-"+k),p=document.getElementById("p-"+k);var on=k===d;t.setAttribute("aria-selected",on?"true":"false");if(on)p.removeAttribute("hidden");else p.setAttribute("hidden","")})}
+  ["and","ios","pc"].forEach(function(k){document.getElementById("t-"+k).addEventListener("click",function(){show(k)})});
+  show(dev);det.textContent="Detetámos: "+lab+". Podes mudar em baixo.";
+  var fab=document.getElementById("fab"),ch=document.getElementById("baixar");
+  function onScroll(){var r=ch.getBoundingClientRect();fab.classList.toggle("on",r.bottom<0)}
+  window.addEventListener("scroll",onScroll,{passive:true});
+  var vs=document.querySelectorAll("video");for(var i=0;i<vs.length;i++)vs[i].addEventListener("play",function(e){for(var j=0;j<vs.length;j++)if(vs[j]!==e.target)vs[j].pause()});
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,23 @@
+name: Publish APK release
+on:
+  push:
+    branches: [apk]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Join APK
+        run: |
+          cat parts/apk.part* > PassaNoExame-v1.6.2.apk
+          echo "$(cat parts/sha256)  PassaNoExame-v1.6.2.apk" | sha256sum -c -
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view v1.6.2 -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 || \
+            gh release create v1.6.2 -R "$GITHUB_REPOSITORY" --target apk --title "PassaNoExame v1.6.2" --notes "APK Android do PassaNoExame."
+          gh release upload v1.6.2 PassaNoExame-v1.6.2.apk -R "$GITHUB_REPOSITORY" --clobber

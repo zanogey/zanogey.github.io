@@ -723,13 +723,16 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
   "fim": "",
   "provavel": true
  }
-];</script><script>/* PassaNoExame v1.7.1 (antigo ExameJá) */
+];</script><script>/* PassaNoExame v1.8.0 (antigo ExameJá) */
 (function () {
   "use strict";
   var SB_URL = "https://yexwuyhvxuozhsbgiulj.supabase.co";
   var SB_KEY = "sb_publishable_Hx6ZERZhRyz-GLz5fIq-LQ_JH5xMwH4";
   var WA = "https://wa.me/258842675456";
   var PRICE = "10 MT";
+  /* v1.8.0: preço por exame conforme a classe (tem de bater com PRECOS na Edge Function exame-pagar v5) */
+  var PRICES = { "6": "15 MT", "9": "15 MT", "12": "20 MT", "adm": "30 MT", "10": "10 MT" };
+  function priceCl(cl) { return PRICES[String(cl)] || PRICE; }
   /* ---------- v1.7.1: administrador + actualizações ---------- */
   /* APP_BUILD só existe no APK (injectado pelo build.py); na versão web/PWA fica null */
   var APP_BUILD = window.PNE_APP && window.PNE_APP.apk ? window.PNE_APP : null;
@@ -745,7 +748,7 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
   /* LEGACY: servidor de pagamento v3 (25 MT por disciplina, 1 ano). 6ª e 9ª abertas até ligar a v4 (10 MT por exame). */
   var LEGACY = false;
   function tmpFree(e) { return LEGACY && (e.classe === "6" || e.classe === "9"); }
-  function priceOf(e) { return LEGACY && e && (e.classe === "12" || e.classe === "10") ? "25 MT" : PRICE; }
+  function priceOf(e) { return LEGACY && e && (e.classe === "12" || e.classe === "10") ? "25 MT" : priceCl(e && e.classe); }
   var ICONS = { "Matemática": "📐", "Física": "🧲", "Química": "⚗️", "Biologia": "🧬", "Português": "📖" };
   var ORDER = ["Matemática", "Física", "Química", "Biologia", "Português", "Geografia", "História", "Filosofia", "Inglês", "Francês", "Desenho"];
   ICONS["Geografia"] = "🌍"; ICONS["História"] = "🏛️"; ICONS["Filosofia"] = "🤔"; ICONS["Inglês"] = "🇬🇧"; ICONS["Francês"] = "🇫🇷"; ICONS["Desenho"] = "📏";
@@ -1381,7 +1384,7 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
     return "<main>" + updBanner() + lc + adminBtn() + "<div class=\"hero\"><b>" + (firstName() ? "Olá, " + esc(firstName()) + "! Vamos passar no exame?" : "Prepare-se para passar no exame!") + "</b><p>" + (adm ? "Exames de admissão das universidades e institutos, com relógio, nota e correcção." : "Exames nacionais da 6ª, 9ª e 12ª classe dos últimos anos, com relógio, nota e resolução explicada.") + "</p></div>" +
       tabs + cd + (adm ? "" : coachHtml(S.cl)) + strk + quick + "<div class=\"search\"><input id=\"q\" type=\"search\" autocomplete=\"off\" placeholder=\"🔎 Pesquisar exame (ex.: física 2019)\" value=\"" + esc(S.q || "") + "\" /><div id=\"sres\">" + searchRes(S.q || "") + "</div></div>" + "<h2 class=\"sec\">" + (adm ? "Instituições" : "Disciplinas") + " · " + esc(classeNome(S.cl)) + "</h2><div class=\"grid\">" + tiles + "</div>" +
       (last ? "<div class=\"card\" style=\"margin-top:14px\"><h3>Os meus últimos simulados</h3>" + last + "<button class=\"btn full\" style=\"margin-top:10px\" data-act=\"stats\">📊 Ver todo o progresso</button></div>" : "") +
-      "<div class=\"lockbox\" style=\"margin-top:14px\"><b>🎁 " + (LEGACY && (S.cl === "6" || S.cl === "9") ? "Exames da " + S.cl + "ª classe grátis por agora" : (adm ? "1 exame grátis por disciplina em cada instituição" : "1 exame grátis em cada disciplina")) + "</b><p class=\"mut small\">" + (LEGACY ? (S.cl === "6" || S.cl === "9" ? "Aproveite para treinar antes do exame." : "Os restantes custam 25 MT por disciplina (todos os exames dela, 1 ano), pagos por M-Pesa ou e-Mola, com desbloqueio automático.") : "Cada outro exame com resolução custa " + PRICE + ", pago por M-Pesa ou e-Mola, com desbloqueio automático.") + "</p></div>" +
+      "<div class=\"lockbox\" style=\"margin-top:14px\"><b>🎁 " + (LEGACY && (S.cl === "6" || S.cl === "9") ? "Exames da " + S.cl + "ª classe grátis por agora" : (adm ? "1 exame grátis por disciplina em cada instituição" : "1 exame grátis em cada disciplina")) + "</b><p class=\"mut small\">" + (LEGACY ? (S.cl === "6" || S.cl === "9" ? "Aproveite para treinar antes do exame." : "Os restantes custam 25 MT por disciplina (todos os exames dela, 1 ano), pagos por M-Pesa ou e-Mola, com desbloqueio automático.") : "Cada outro exame com resolução custa " + priceCl(S.cl) + ", pago por M-Pesa ou e-Mola, com desbloqueio automático.") + "</p></div>" +
       "<button class=\"btn full share\" style=\"margin-top:14px\" data-act=\"share\">📣 Convidar amigos para estudar</button>" +
       "<p class=\"center small mut\" style=\"margin-top:18px\">" + (S.user ? "<a href=\"#\" data-act=\"conta\">A minha conta</a> · " : "") + "<a href=\"" + WA + "\">💬 Ajuda no WhatsApp</a></p>" + foot() + "</main>";
   }
@@ -1427,7 +1430,7 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
     return "<main>" + note + "<h2 class=\"sec\">Disciplinas</h2><div class=\"grid\">" + subs.map(function (s) {
       var l = bySubj(s);
       return "<button class=\"subj\" data-subj=\"" + esc(s) + "\"><span class=\"ic\" style=\"--h:" + (hsh(baseOf(s)) % 360) + "\">" + icon(s) + "</span><b>" + esc(baseOf(s)) + "</b><small>" + l.length + " exame" + (l.length === 1 ? "" : "s") + " · " + l[l.length - 1].ano + (l[0].ano !== l[l.length - 1].ano ? "–" + l[0].ano : "") + "</small></button>";
-    }).join("") + "</div><p class=\"small mut center\">1 exame grátis por disciplina · outros " + PRICE + " cada. ✅ Exames oficiais das instituições; resolução da equipa PassaNoExame.</p></main>";
+    }).join("") + "</div><p class=\"small mut center\">1 exame grátis por disciplina · outros " + priceCl("adm") + " cada. ✅ Exames oficiais das instituições; resolução da equipa PassaNoExame.</p></main>";
   }
   function wm() { var t = S.user && S.user.email ? telOf(S.user.email) : "PassaNoExame"; var x = ""; for (var i = 0; i < 40; i++) x += "<span>PassaNoExame · " + esc(t) + "</span>"; return "<div class=\"wm\" aria-hidden=\"true\">" + x + "</div>"; }
   function openEx(id) {
@@ -1524,7 +1527,7 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
       upsell(e) + "</main>";
   }
 
-  /* ---------- compra por exame (10 MT) ---------- */
+  /* ---------- compra por exame (preço por classe, v1.8.0) ---------- */
   function upsell(e) {
     var nx = bySubj(e.disciplina).filter(function (x) { return !canRun(x); })[0];
     return nx ? "<div class=\"lockbox\"><b>Treine com outro exame de " + esc(e.disciplina) + "</b><p class=\"mut small\">" + esc(nx.disciplina) + " " + nx.ano + " · " + esc(nx.chamada) + " com resolução · " + priceOf(nx) + "</p><button class=\"btn gold\" data-buy=\"" + esc(nx.id) + "\">🔓 Desbloquear por " + priceOf(nx) + "</button></div>" : "";

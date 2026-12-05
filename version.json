@@ -1,6 +1,6 @@
 {
-  "versionCode": 16,
-  "versionName": "1.7.1",
-  "apk": "https://github.com/zanogey/zanogey.github.io/releases/download/v1.7.1/PassaNoExame-v1.7.1.apk",
-  "notas": "Novo: aviso de actualização dentro da app e botão Verificar actualizações."
+  "versionCode": 17,
+  "versionName": "1.8.0",
+  "apk": "https://github.com/zanogey/zanogey.github.io/releases/download/v1.8.0/PassaNoExame-v1.8.0.apk",
+  "notas": "Novos preços por exame: 6ª e 9ª classe 15 MT, 12ª classe 20 MT, Admissão 30 MT. Os exames já desbloqueados continuam abertos."
 }

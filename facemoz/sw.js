@@ -1,5 +1,5 @@
 /* FaceMoz — service worker: guarda a app (abre sem rede). Anúncios e fotos do Supabase vão à rede; fotos ficam em cache depois de vistas. */
-var CACHE = 'facemoz-32a72c3258', FOTOS = 'facemoz-fotos', F = ["./", "index.html", "config.js", "manifest.webmanifest", "icons/apple-touch-icon.png", "icons/icon-192.png", "icons/icon-512.png", "icons/icon-maskable-512.png", "icons/og.png"];
+var CACHE = 'facemoz-edfc8629e8', FOTOS = 'facemoz-fotos', F = ["./", "index.html", "config.js", "manifest.webmanifest", "icons/apple-touch-icon.png", "icons/icon-192.png", "icons/icon-512.png", "icons/icon-maskable-512.png", "icons/og.png"];
 self.addEventListener('install', function (e) { e.waitUntil(caches.open(CACHE).then(function (c) { return c.addAll(F); }).then(function () { return self.skipWaiting(); })); });
 self.addEventListener('activate', function (e) { e.waitUntil(caches.keys().then(function (ks) { return Promise.all(ks.filter(function (k) { return k !== CACHE && k !== FOTOS; }).map(function (k) { return caches.delete(k); })); }).then(function () { return self.clients.claim(); })); });
 self.addEventListener('fetch', function (e) {

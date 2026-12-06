@@ -68,35 +68,38 @@ Os números e nomes mostrados são exemplos (84 000 0000, «Ana»).
 13. **Cartão «Um simulado por dia!» — Treina com exames reais**
    - Agora é a tua vez. Faz um simulado por dia!
 
-## 03-desbloquear-10mt — Como desbloquear um exame por 10 MT (64 s)
+## 03-desbloquear-exame — Como desbloquear um exame (74 s)
 
-1. **Cartão «Desbloquear um exame» — por 10 MT**
+1. **Cartão «Desbloquear um exame» — de 15 a 30 MT, conforme a classe**
    - Queres treinar com mais exames?
-   - Vê como desbloquear um exame por 10 MT.
-2. **Ecrã `subj` — Exames com cadeado**
-   - Os exames com cadeado custam 10 MT cada.
+   - Vê como desbloquear um exame.
+2. **Cartão «Preço por exame» — Depende da classe**
+   - Na 6ª e na 9ª classe, cada exame custa 15 MT.
+   - Na 12ª, 20 MT. Na admissão, 30 MT.
+3. **Ecrã `v18_subj` — 12ª classe: 20 MT**
+   - Os exames com cadeado mostram o preço.
    - Toca no exame que queres.
-3. **Ecrã `buy` — Desbloquear**
+4. **Ecrã `v18_buy` — Desbloquear**
    - Abre a página Desbloquear.
    - O exame fica na tua conta durante um ano.
-4. **Ecrã `buy_emola` — M-Pesa ou e-Mola**
+5. **Ecrã `v18_buy_emola` — M-Pesa ou e-Mola**
    - Escolhe como queres pagar: M-Pesa ou e-Mola.
-5. **Ecrã `buy_mpesa` — Toca em Pagar 10 MT**
-   - Depois, toca em Pagar 10 MT.
-6. **Cartão «Página de pagamento» — Escreve o teu número, por exemplo 84 000 0000**
+6. **Ecrã `v18_buy_mpesa` — Toca em Pagar 20 MT**
+   - Depois, toca em Pagar 20 MT.
+7. **Cartão «Página de pagamento» — Escreve o teu número, por exemplo 84 000 0000**
    - Segue os passos da página de pagamento, com o teu número.
    - Depois, confirma no telemóvel com o teu PIN.
-7. **Ecrã `buy_pend` — À espera da confirmação**
+8. **Ecrã `v18_buy_pend` — À espera da confirmação**
    - Volta à app. Enquanto esperas, aparece esta mensagem.
-8. **Ecrã `buy_paid` — Desbloqueado sozinho**
+9. **Ecrã `v18_buy_paid` — Desbloqueado sozinho**
    - Quando o pagamento é confirmado, o exame abre sozinho.
    - Não precisas de mandar mensagem nem código.
-9. **Ecrã `subj_after` — Pronto para treinar**
+10. **Ecrã `v18_subj_after` — Pronto para treinar**
    - O exame já não tem cadeado. Toca em Fazer simulado e começa.
-10. **Ecrã `login` — Trocaste de telemóvel?**
+11. **Ecrã `v18_login` — Trocaste de telemóvel?**
    - Se trocares de telemóvel, entra com o mesmo número e senha.
    - As tuas compras continuam na tua conta.
-11. **Cartão «Precisas de ajuda?» — Fala connosco no WhatsApp**
+12. **Cartão «Precisas de ajuda?» — Fala connosco no WhatsApp**
    - Problemas com o pagamento? Fala connosco no WhatsApp.
 
 ## 04-treinador-erros-calendario — Treinador inteligente, erros e calendário (69 s)

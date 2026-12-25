@@ -3,20 +3,18 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1, user-scalable=no">
-<meta name="theme-color" content="#E21426">
+<meta name="theme-color" content="#f2f3f5">
+<meta name="description" content="MOVAYAKO — viagens de carro, moto e txopela em Chimoio">
+<title>MOVAYAKO</title>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" type="image/png" sizes="32x32" href="icons/favicon-32.png">
 <link rel="apple-touch-icon" sizes="180x180" href="icons/apple-touch-icon-180.png">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="MOVAYAKO">
-<meta name="apple-mobile-web-app-status-bar-style" content="default">
-<meta name="application-name" content="MOVAYAKO">
-<meta name="description" content="MOVAYAKO — viagens de carro, moto e txopela em Manica e Tete">
-<title>MOVAYAKO</title>
 <link rel="stylesheet" href="vendor/maplibre-gl.css">
 <link rel="stylesheet" href="style.css">
-<script>try{var t=JSON.parse(localStorage.getItem('mv_theme')||'"auto"');if(t==='escuro'||(t==='auto'&&matchMedia('(prefers-color-scheme: dark)').matches))document.documentElement.className='dark'}catch(e){}</script>
+<script>try{var t=JSON.parse(localStorage.getItem('mv_theme')||'"auto"'),d=t==='escuro'||(t==='auto'&&matchMedia('(prefers-color-scheme: dark)').matches);if(d)document.documentElement.className='dark';var A={azul:'#1463ff',verde:'#0e9f57',laranja:'#ea6a0a',roxo:'#7b3fe4',rosa:'#d6246e'},a=A[JSON.parse(localStorage.getItem('mv_accent')||'""')];if(a)document.documentElement.style.setProperty('--brand',a)}catch(e){}</script>
 </head>
 <body>
 <div id="app"></div>
@@ -26,6 +24,5 @@
 <script src="vendor/maplibre-gl.js"></script>
 <script>(function(){var ok=false;try{var c=document.createElement('canvas');ok=!!(window.WebGLRenderingContext&&(c.getContext('webgl')||c.getContext('experimental-webgl')))}catch(e){}if(!ok){document.write('<link rel="stylesheet" href="vendor/leaflet.css"><script src="vendor/leaflet.js"><\/script>')}})();</script>
 <script src="app.js"></script>
-<script>if('serviceWorker' in navigator&&location.protocol!=='file:'){window.addEventListener('load',function(){navigator.serviceWorker.register('sw.js').catch(function(){})})}</script>
 </body>
 </html>

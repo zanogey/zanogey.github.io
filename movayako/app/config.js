@@ -22,5 +22,7 @@ window.MOVAYAKO_DEFAULT_CONFIG = {
   orsKey: "",
   center: [-19.1164, 33.4833],
   pollSeconds: 4,
-  supportPhone: ""
+  supportPhone: "",
+  // 1.1.0: endereço da app publicada (o APK abre-a quando há Internet e a versão publicada é igual ou mais recente)
+  remoteAppUrl: "https://zanogey.github.io/movayako/app/"
 };

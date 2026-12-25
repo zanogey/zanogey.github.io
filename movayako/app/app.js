@@ -5,7 +5,7 @@
  * Moradas: lista local de lugares (OpenStreetMap, ODbL) + Photon com atraso e cache.
  * Percurso: OpenRouteService se houver chave; senão linha recta × 1,3 (estimativa). */
 'use strict';
-var VERSION = '1.0.2';
+var VERSION = '1.1.1';
 var $ = function (s, r) { return (r || document).querySelector(s); };
 var $$ = function (s, r) { return Array.prototype.slice.call((r || document).querySelectorAll(s)); };
 var esc = function (s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]; }); };
@@ -13,10 +13,11 @@ var LS = {
   get: function (k, d) { try { var v = localStorage.getItem('mv_' + k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } },
   set: function (k, v) { try { if (v == null) localStorage.removeItem('mv_' + k); else localStorage.setItem('mv_' + k, JSON.stringify(v)); } catch (e) {} }
 };
-var IS_APK = location.hostname === 'appassets.androidplatform.net';
+var NATIVE = window.MovaNative || null;
+var IS_BUNDLED = location.hostname === 'appassets.androidplatform.net';
+var IS_APK = IS_BUNDLED || !!NATIVE || /MOVAYAKO-Android/.test(navigator.userAgent);
 var IS_IOS = /iPhone|iPad|iPod/i.test(navigator.userAgent);
 var IS_STANDALONE = (window.matchMedia && matchMedia('(display-mode: standalone)').matches) || navigator.standalone === true;
-var NATIVE = window.MovaNative || null;
 
 /* ---------------- configuração ---------------- */
 function loadConfig() {
@@ -46,9 +47,9 @@ var DOC_LABEL = {
   outro: 'Licença municipal de transporte'
 };
 var DOCS = {
-  mova_car: [['bilhete_identidade', 1], ['carta_conducao', 1, 'Categoria B'], ['livrete', 1], ['seguro', 1], ['inspeccao', 1], ['foto_perfil', 1], ['foto_veiculo', 1, 'Frente com matrícula visível'], ['registo_criminal', 0]],
-  mova_moto: [['bilhete_identidade', 1], ['carta_conducao', 1, 'Categoria A ou A1'], ['livrete', 1], ['seguro', 1], ['inspeccao', 1], ['foto_perfil', 1], ['foto_veiculo', 1, 'Com matrícula visível'], ['registo_criminal', 0]],
-  mova_txopela: [['bilhete_identidade', 1], ['carta_conducao', 1], ['livrete', 1], ['seguro', 1], ['inspeccao', 1], ['foto_perfil', 1], ['foto_veiculo', 1, 'Com matrícula visível'], ['outro', 0, 'Se o município exigir'], ['registo_criminal', 0]]
+  mova_car: [['bilhete_identidade', 1], ['carta_conducao', 1, 'Categoria B'], ['livrete', 1], ['seguro', 1], ['inspeccao', 1], ['foto_perfil', 1], ['foto_veiculo', 1, 'Frente com matrícula visível']],
+  mova_moto: [['bilhete_identidade', 1], ['carta_conducao', 1, 'Categoria A ou A1'], ['livrete', 1], ['seguro', 1], ['inspeccao', 1], ['foto_perfil', 1], ['foto_veiculo', 1, 'Com matrícula visível']],
+  mova_txopela: [['bilhete_identidade', 1], ['carta_conducao', 1], ['livrete', 1], ['seguro', 1], ['inspeccao', 1], ['foto_perfil', 1], ['foto_veiculo', 1, 'Com matrícula visível'], ['outro', 0, 'Se o município exigir']]
 };
 var DOC_STATUS = { pendente: ['Enviado', 'y'], em_analise: ['Em análise', 'y'], aprovado: ['Aprovado', 'ok'], rejeitado: ['Rejeitado', 'red'], expirado: ['Expirado', 'red'] };
 var TRIP_STATUS = {
@@ -133,6 +134,7 @@ function closeModal() { var m = $('#modal'); if (m) m.remove(); }
 function errMsg(e) {
   var m = (e && (e.message || e.msg || e.error_description || e.error)) || String(e);
   var map = [
+    [/User is banned|user_banned/i, 'Esta conta foi bloqueada pela MOVAYAKO. Se acha que é um engano, contacte a MOVAYAKO.'],
     [/Invalid login credentials/i, 'Telefone ou palavra-passe incorrectos.'],
     [/User already registered|already been registered/i, 'Este número já tem conta. Use «Entrar».'],
     [/Email not confirmed/i, 'Conta criada mas por confirmar. A administração tem de desligar «Confirm email» no Supabase.'],
@@ -227,11 +229,18 @@ var API = {
   table: function (method, path, body) {
     return API.fresh().then(function () { return API.req(method, '/rest/v1/' + path, body, true, method === 'POST' ? { Prefer: 'return=representation' } : null); });
   },
-  upload: function (path, file) {
+  upload: function (path, file, bucket) {
     return API.fresh().then(function () {
-      return API.req('POST', '/storage/v1/object/' + CFG.documentsBucket + '/' + path, file, true, { 'Content-Type': file.type || 'application/octet-stream', 'x-upsert': 'true' });
+      return API.req('POST', '/storage/v1/object/' + (bucket || CFG.documentsBucket) + '/' + path, file, true, { 'Content-Type': file.type || 'application/octet-stream', 'x-upsert': bucket ? 'false' : 'true' });
     });
   },
+  // URL assinado (curta duração) de um ficheiro privado; o servidor só o dá a quem a política de acesso deixa ver
+  sign: function (bucket, path, secs) {
+    return API.fresh().then(function () {
+      return API.req('POST', '/storage/v1/object/sign/' + bucket + '/' + path.split('/').map(encodeURIComponent).join('/'), { expiresIn: secs || 600 }, true);
+    }).then(function (r) { var u = r && (r.signedURL || r.signedUrl); if (!u) throw new Error('Sem acesso ao ficheiro'); return CFG.supabaseUrl + '/storage/v1' + (u.charAt(0) === '/' ? u : '/' + u); });
+  },
+  rpcAnon: function (fn, args) { return API.req('POST', '/rest/v1/rpc/' + fn, args || {}, false); },
   uid: function () { return (API.session && API.session.user && API.session.user.id) || 'x'; },
   logout: function () { var p = API.session ? API.req('POST', '/auth/v1/logout', {}, true).catch(function () {}) : Promise.resolve(); API.saveSession(null); return p; }
 };
@@ -275,15 +284,24 @@ function shareText(txt, viaWhats) {
   try { navigator.clipboard.writeText(txt).then(function () { toast('Copiado: cole no WhatsApp ou SMS'); }, function () { toast(txt); }); } catch (e) { toast(txt); }
 }
 
-/* ---------------- tema claro/escuro ---------------- */
+/* ---------------- tema claro/escuro + cor de destaque (guardados no telemóvel) ---------------- */
+var ACCENTS = {   // nome, cor, cor escura, fundo suave claro, fundo suave escuro
+  vermelho: ['Vermelho MOVAYAKO', '#E60023', '#b8001c', '#ffe8ec', '#3a1219'], azul: ['Azul', '#1463ff', '#0b47c2', '#e6eeff', '#0f1d3d'],
+  verde: ['Verde', '#0e9f57', '#0a7a43', '#e3f6ec', '#0f2e1f'], laranja: ['Laranja', '#ea6a0a', '#b8520a', '#fff0e5', '#3a220f'],
+  roxo: ['Roxo', '#7b3fe4', '#5d2bb3', '#f0e8ff', '#26173f'], rosa: ['Rosa', '#d6246e', '#a81b56', '#fde7f0', '#3a1426']
+};
 var THEME = {
   pref: function () { return LS.get('theme', 'auto'); },
   dark: function () { var p = THEME.pref(); return p === 'escuro' || (p === 'auto' && window.matchMedia && matchMedia('(prefers-color-scheme: dark)').matches); },
+  accent: function () { return LS.get('accent', 'vermelho'); },
   apply: function () {
     var d = THEME.dark(); document.documentElement.classList.toggle('dark', d);
+    var a = ACCENTS[THEME.accent()] || ACCENTS.vermelho, st = document.documentElement.style;
+    st.setProperty('--brand', a[1]); st.setProperty('--brand2', a[2]); st.setProperty('--brand-soft', d ? a[4] : a[3]);
     var m = $('meta[name=theme-color]'); if (m) m.setAttribute('content', d ? '#0d0f12' : '#f2f3f5');
   },
-  set: function (p) { LS.set('theme', p); THEME.apply(); if (S.screen) go(S.screen); }
+  set: function (p) { LS.set('theme', p); THEME.apply(); if (S.screen) go(S.screen); },
+  setAccent: function (a) { LS.set('accent', a); THEME.apply(); if (S.screen) go(S.screen); }
 };
 THEME.apply();
 if (window.matchMedia) try { matchMedia('(prefers-color-scheme: dark)').addEventListener('change', function () { if (THEME.pref() === 'auto') { THEME.apply(); } }); } catch (e) {}
@@ -373,7 +391,7 @@ var SAFE = {
   stopLive: function () { if (SAFE.live) clearInterval(SAFE.live); SAFE.live = null; }
 };
 
-/* ---------------- cidades (Manica e Tete) ---------------- */
+/* ---------------- cidades activas (lidas do servidor: app_cidades) ---------------- */
 var CITY = {
   list: (window.MOVA_CIDADES || []).slice(),
   tariffs: null,   // { CHIMOIO: { mova_car: {...} } }
@@ -420,6 +438,8 @@ var GEO = {
     });
   },
   local: function (q, near) {
+    var lug = LUG.search(q, near);
+    if (lug) return lug;
     GEO.build(); var nq = norm(q); if (!nq) return [];
     var toks = nq.split(' ');
     var out = GEO.idx.map(function (x) {
@@ -448,6 +468,7 @@ var GEO = {
     }).catch(function () { return []; });
   },
   reverse: function (p) {
+    var lr = LUG.reverse(p); if (lr) return lr;
     GEO.build(); var best = null, bd = 1e12;
     GEO.idx.forEach(function (x) { if (x.type === 'Cidade') return; var d = haversine(p, x); if (d < bd) { bd = d; best = x; } });
     var c = CITY.at(p) || CITY.nearest(p);
@@ -498,7 +519,7 @@ var MAPV = {
       m.addControl(new maplibregl.AttributionControl({ compact: true }), 'bottom-right');
       m.touchZoomRotate.disableRotation();
       MAPV.m = m; MAPV.ready = false;
-      m.on('load', function () { setTimeout(function () { var a = el.querySelector('.maplibregl-compact-show'); if (a) a.classList.remove('maplibregl-compact-show'); }, 4000); MAPV.ready = true; var q = MAPV.queue; MAPV.queue = []; q.forEach(function (f) { f(); }); });
+      m.on('load', function () { setTimeout(function () { var a = el.querySelector('.maplibregl-compact-show'); if (a) a.classList.remove('maplibregl-compact-show'); }, 4000); MAPV.ready = true; var q = MAPV.queue; MAPV.queue = []; q.forEach(function (f) { f(); }); try { LUG.mapLabels(m); } catch (e) { console.warn('rótulos', e); } });
       m.on('error', function (e) { console.warn('mapa', e && e.error && e.error.message); });
     } else if (window.L) {
       MAPV.kind = 'leaflet';
@@ -662,18 +683,18 @@ function openDrawer() {
   var p = S.profile || {}, u = p.user || {}, isD = S.role === 'motorista';
   var items = isD
     ? [['🏠', 'Início', function () { S.tab = 'inicio'; go('parceiro'); }], ['💰', 'Ganhos', function () { go('ganhos'); }], ['🧾', 'Viagens feitas', function () { go('historico'); }],
-       ['📄', 'Conta e documentos', function () { go('conta'); }], ['💬', 'Sugestões e reclamações', function () { go('feedback'); }], ['🙋', 'Quero viajar', function () { switchRole(); }]]
+       ['🔔', 'Toque de pedidos', function () { S.prevScreen = S.screen; go('toque'); }], ['📄', 'Conta e documentos', function () { go('conta'); }], ['💬', 'Sugestões e reclamações', function () { go('feedback'); }], ['🙋', 'Quero viajar', function () { switchRole(); }]]
     : [['🧾', 'As minhas viagens', function () { go('historico'); }], ['⭐', 'Lugares guardados', function () { go('lugares'); }],
        ['💬', 'Sugestões e reclamações', function () { go('feedback'); }], ['👤', 'Conta e pagamento', function () { go('conta'); }], ['🚗', 'Quero conduzir', function () { switchRole(); }]];
   var d = document.createElement('div'); d.className = 'drawer'; d.id = 'drawer';
   d.innerHTML = '<div class="pane"><div class="driver" style="margin-bottom:18px"><div class="avatar">' + esc(initials(u.full_name)) + '</div><div class="grow"><b class="ell" style="display:block">' + esc(u.full_name || '') + '</b><span class="small muted">' + esc(u.phone || accountPhone()) + '</span></div></div>' +
     items.map(function (it, i) { return '<button class="item" data-i="' + i + '"><i>' + it[0] + '</i>' + it[1] + '</button>'; }).join('') +
-    '<div class="sec" style="margin-top:18px">Aspecto</div><div class="seg" id="thSeg">' + [['auto', 'Auto'], ['claro', 'Claro'], ['escuro', 'Escuro']].map(function (t) { return '<button data-t="' + t[0] + '" class="' + (THEME.pref() === t[0] ? 'on' : '') + '">' + t[1] + '</button>'; }).join('') + '</div>' +
-    '<div style="flex:1"></div><button class="item" id="dOut"><i>↩</i>Terminar sessão</button><p class="tiny muted center">MOVAYAKO ' + VERSION + ' · Manica e Tete</p></div>';
+    '<button class="item" id="dTheme"><i>🎨</i>Temas e aparência</button>' +
+    '<div style="flex:1"></div><button class="btn line sm" id="dOut" style="margin:12px 0 6px">↩ Sair da conta</button><p class="tiny muted center ver-tap">MOVAYAKO ' + VERSION + ' · ' + esc(areaTxt()) + '</p></div>';
   d.addEventListener('click', function (e) { if (e.target === d) closeDrawer(); });
   document.body.appendChild(d);
   $$('.item[data-i]', d).forEach(function (b) { b.onclick = function () { closeDrawer(); items[+b.dataset.i][2](); }; });
-  $$('#thSeg button', d).forEach(function (b) { b.onclick = function () { closeDrawer(); THEME.set(b.dataset.t); }; });
+  $('#dTheme', d).onclick = function () { closeDrawer(); S.prevScreen = S.screen; go('aparencia'); };
   $('#dOut', d).onclick = function () { closeDrawer(); logout(); };
 }
 function switchRole() { S.tab = 'inicio'; var wasD = S.role === 'motorista'; S.role = wasD ? 'passageiro' : 'motorista'; LS.set('role', S.role); if (wasD) DRV.stop(); boot(); }
@@ -689,12 +710,14 @@ SCREENS.loading = function () { app().innerHTML = '<div class="page" style="disp
 
 SCREENS.escolha = function () {
   app().innerHTML =
-    '<div class="hero"><div>' + logoHtml('mainLogo') + '</div>' +
-    '<div><h1>A mobilidade de Manica e Tete, numa só app.</h1><p>Peça carro, moto ou txopela em segundos — veja o preço antes de pedir e acompanhe o parceiro no mapa.</p>' +
+    '<div class="hero"><div style="display:flex;justify-content:space-between;align-items:center;gap:10px">' + logoHtml('mainLogo') + (API.session ? '<button class="pill-btn" id="hOut">↩ Sair</button>' : '<button class="pill-btn" id="hIn">Entrar</button>') + '</div>' +
+    '<div><h1>A mobilidade de ' + esc(areaTxt()) + ', numa só app.</h1><p>Peça carro, moto ou txopela em segundos — veja o preço antes de pedir e acompanhe o parceiro no mapa.</p>' +
     '<button class="choice" id="chP"><div class="ic">' + MV_ICONS.person.replace('<svg', '<svg style="width:30px;height:30px"') + '</div><div><b>Quero viajar</b><span>Pedir uma viagem</span></div><span class="arr">›</span></button>' +
     '<button class="choice drv" id="chD"><div class="ic">' + MV_ICONS.side.mova_car.replace('<svg', '<svg style="width:40px;height:30px"') + '</div><div><b>Quero conduzir</b><span>Ser parceiro: carro, moto ou txopela</span></div><span class="arr">›</span></button>' +
     (IS_IOS && !IS_STANDALONE ? '<div class="ios-tip">📲 Para instalar no iPhone: toque em <b>Partilhar</b> (⬆) e depois em <b>«Adicionar ao ecrã principal»</b>.</div>' : '') +
-    '</div><div class="tags"><span>CARRO</span><span>MOTO</span><span>TXOPELA</span><span>CHIMOIO · MANICA · TETE</span></div></div>';
+    '</div><div class="tags"><span>CARRO</span><span>MOTO</span><span>TXOPELA</span><span>' + esc(areaTxt().toUpperCase()) + '</span></div><p class="tiny center ver-tap" style="opacity:.75;margin:10px 0 0">MOVAYAKO ' + VERSION + '</p></div>';
+  if ($('#hIn')) $('#hIn').onclick = function () { if (!S.role) { S.role = 'passageiro'; LS.set('role', S.role); } go('auth', { mode: 'entrar' }); };
+  if ($('#hOut')) $('#hOut').onclick = function () { logout(); };
   $('#chP').onclick = function () { setRole('passageiro'); };
   $('#chD').onclick = function () { setRole('motorista'); };
   longPress($('#mainLogo'), 1800, function () { go('definicoes'); });
@@ -765,7 +788,7 @@ function boot() {
   CITY.load();
   FEEDBACK.flush();
   API.rpc('app_profile').then(function (p) {
-    S.profile = p;
+    S.profile = p; setTimeout(function () { try { CONTA.t = 0; CONTA.check(); } catch (e) {} }, 300);
     if (S.role === 'passageiro') {
       if (p.passenger) return go('passageiro');
       var md = (API.session.user && API.session.user.user_metadata) || {};
@@ -937,7 +960,7 @@ function openSearch(mode) {
     chooseDest(x);
   };
   var near = S.pickup || MAPV.center();
-  var list = [];
+  var list = [], srvList = null;
   var render = function (q, netList) {
     var r = $('#sRes', el); if (!r) return;
     var html = '';
@@ -956,15 +979,17 @@ function openSearch(mode) {
       $$('[data-r]', r).forEach(function (b) { b.onclick = function () { pickRes(PL.recent[+b.dataset.r]); }; });
       return;
     }
-    list = GEO.local(q, near).filter(function (x) { return !near || haversine(near, x) < 120000 || /Cidade/.test(x.address); }).concat(netList || []);
-    r.innerHTML = list.length ? list.map(function (x, i) { return '<button class="place" data-i="' + i + '"><span class="ic">' + (x.src === 'photon' ? '🌍' : '📍') + '</span><span class="tx"><b>' + esc(x.name) + '</b><span>' + esc(x.address) + (near ? ' · ' + km(haversine(near, x)) : '') + '</span></span></button>'; }).join('')
+    list = LUG.merge(srvList, GEO.local(q, near).filter(function (x) { return !near || haversine(near, x) < 120000 || /Cidade/.test(x.address); })).concat(netList || []);
+    r.innerHTML = list.length ? list.map(function (x, i) { return '<button class="place" data-i="' + i + '"><span class="ic">' + (x.src === 'photon' ? '🌍' : x.out ? '⚠️' : '📍') + '</span><span class="tx"><b>' + esc(x.name) + '</b><span>' + esc(x.address) + (near ? ' · ' + km(haversine(near, x)) : '') + (x.out ? ' · fora da área de serviço' : '') + '</span></span></button>'; }).join('')
       : '<p class="muted center" style="margin-top:30px">Sem resultados para «' + esc(q) + '».<br><span class="small">Tente outro nome ou escolha no mapa.</span></p><button class="btn ghost" id="sMap2">Escolher no mapa</button>';
     $$('[data-i]', r).forEach(function (b) { b.onclick = function () { pickRes(list[+b.dataset.i]); }; });
     if ($('#sMap2', r)) $('#sMap2', r).onclick = function () { closeSearch(); if (isPick) pIdle(); else pickDestOnMap(); };
   };
   var tmr;
+  var stmr;
   inp.oninput = function () {
-    var q = inp.value.trim(); clearTimeout(tmr); render(q);
+    var q = inp.value.trim(); clearTimeout(tmr); clearTimeout(stmr); srvList = null; render(q);
+    if (q.length >= 2) stmr = setTimeout(function () { LUG.server(q, near).then(function (l) { if (inp.value.trim() === q && l) { srvList = l; render(q); } }); }, 250);
     if (q.length >= 3 && GEO.local(q, near).length < 3) tmr = setTimeout(function () { GEO.net(q, near).then(function (l) { if (inp.value.trim() === q) render(q, l); }); }, 700);
   };
   render(isPick ? '' : '');
@@ -1019,12 +1044,14 @@ function renderQuotes() {
     (S.quoteErr ? '<p class="small" style="color:var(--brand);margin-top:10px">' + esc(S.quoteErr) + ' <a href="#" id="qRe">Tentar de novo</a></p>' : '') +
     (S.cat === 'mova_moto' ? '<div class="safe-tip" id="qHelmet">🪖 Moto: o parceiro tem de lhe dar um capacete. Não viaje sem capacete.</div>' : '') +
     (SAFE.night() ? '<div class="safe-tip night" id="qNight">🌙 À noite: confirme a matrícula e o código de recolha e partilhe a viagem.</div>' : '') +
-    '<div style="height:12px"></div><button class="btn" id="bReq" ' + (sel && !sel.error ? '' : 'disabled') + '>Pedir ' + CAT[S.cat].nome + (sel && !sel.error ? ' · ' + mzn(sel.total_fare) : '') + '</button>' +
+    SELFIE.tipHtml() +
+    '<div class="row" style="margin-top:12px"><button class="btn line" id="bRqCancel" style="flex:0 0 34%">Cancelar</button><button class="btn" id="bReq" ' + (sel && !sel.error ? '' : 'disabled') + '>Pedir ' + CAT[S.cat].nome + (sel && !sel.error ? ' · ' + mzn(sel.total_fare) : '') + '</button></div>' +
     '<p class="tiny muted center" style="margin:8px 0 0">' + (city ? 'Tarifa de ' + esc(city.nome) + '. ' : '') + (S.pay !== 'dinheiro' ? PAY[S.pay] + ': no fim indica a referência da transacção.' : 'Pague em numerário ao parceiro.') + (S.route.estimated ? ' Distância estimada.' : '') + '</p>';
   sb.innerHTML = html;
   $$('.cat', sb).forEach(function (b) { b.onclick = function () { S.cat = b.dataset.c; LS.set('cat', S.cat); renderQuotes(); }; });
   $$('.chip[data-p]', sb).forEach(function (b) { b.onclick = function () { S.pay = b.dataset.p; LS.set('pay', S.pay); renderQuotes(); }; });
   if ($('#qRe')) $('#qRe').onclick = function (e) { e.preventDefault(); fetchQuotes(); };
+  $('#bRqCancel').onclick = function () { backToIdle(); };
   $('#bReq').onclick = function () {
     var b = this; busy(b, true);
     var doReq = function () { var s = S.quotes.filter(function (x) { return x.category_code === S.cat; })[0]; return API.rpc('app_request_trip', { p_quote_id: s.quote_id, p_payment_method: S.pay }); };
@@ -1033,7 +1060,10 @@ function renderQuotes() {
       PL.addRecent(S.dest); S.trip = t; S.dest = null; S.route = null;
       API.rpcOpt('app_dispatch_trip', { p_trip_id: t.id }, null).catch(function () {});
       go('viagem');
-    }).catch(function (e) { busy(b, false); toast(errMsg(e), true); if (/expirad|estimativa/i.test(e.message)) fetchQuotes(); });
+    }).catch(function (e) {
+      busy(b, false);
+      toast(errMsg(e), true); if (/expirad|estimativa/i.test(e.message)) fetchQuotes();
+    });
   };
 }
 
@@ -1093,7 +1123,8 @@ SCREENS.viagem = function () {
     if (st === 'procura_motorista' || st === 'solicitada') {
       MAPV.marker('pulse', t.origin, '<div class="pulse-ring"></div>');
       html += '<div class="searching"><div class="pulse"></div><div class="grow"><div class="status-title">À procura de parceiro…</div><div class="muted small">' + esc((CAT[t.category_code] || {}).nome || t.category_name) + ' · ' + mzn(t.total_estimated) + ' · ' + esc(PAY[t.payment_method] || t.payment_method) + '</div></div></div>' +
-        '<p class="small muted">Enviámos o pedido aos parceiros de ' + esc(((CAT[t.category_code] || {}).nome || '').toLowerCase()) + ' mais próximos' + (c ? ' em ' + esc(c.nome) : '') + '.</p>';
+        '<p class="small muted">Enviámos o pedido aos parceiros de ' + esc(((CAT[t.category_code] || {}).nome || '').toLowerCase()) + ' mais próximos' + (c ? ' em ' + esc(c.nome) : '') + '.</p>' +
+        '<button class="btn line" id="bCancelTop" style="margin:6px 0 4px">✖ Cancelar pedido</button>';
     } else {
       MAPV.marker('pulse', null);
       var d = t.driver || {}, v = d.vehicle || {}, pin = (S.pins || {})[t.id];
@@ -1106,14 +1137,17 @@ SCREENS.viagem = function () {
       html += '<div class="status-title">' + esc(TRIP_STATUS[st]) + '</div><p class="muted small" style="margin:2px 0 12px">' + sub + '</p>' +
         '<div class="driver">' + (d.photo_url ? '<img class="avatar" id="dPhoto" alt="Fotografia do parceiro" src="' + esc(d.photo_url) + '">' : '<div class="avatar">' + esc(initials(d.name)) + '</div>') + '<div class="grow"><b class="ell" style="display:block">' + esc(d.name || '') + '</b><div class="small muted ell">★ ' + (d.rating_avg ? Number(d.rating_avg).toFixed(1) : 'novo') + ' · ' + esc((CAT[t.category_code] || {}).nome || t.category_name || '') + '</div><div class="small muted ell">' + esc([v.colour, v.make, v.model].filter(Boolean).join(' ')) + '</div></div><span class="plate">' + esc(v.plate || '') + '</span></div>' +
         (st !== 'em_andamento' && st !== 'passageiro_recolhido' ? '<div class="safe-tip" id="tCheck">✅ Antes de entrar confirme: nome <b>' + esc((d.name || '').split(' ')[0]) + '</b>, matrícula <b>' + esc(v.plate || '—') + '</b> e ' + esc(((CAT[t.category_code] || {}).nome || 'veículo').toLowerCase()) + '.' + (t.category_code === 'mova_moto' ? ' Use o capacete que o parceiro lhe dá.' : '') + '</div>' : '') +
+        (pin && pin.selfie_necessaria && !pin.pin && st !== 'em_andamento' && st !== 'passageiro_recolhido' ? SELFIE.pinBoxHtml(pin) : '') +
         (pin && pin.pin && !pin.confirmado && st !== 'em_andamento' && st !== 'passageiro_recolhido' ? '<div class="pin-box" id="tPin"><span>🔐 Código de recolha</span><b>' + esc(pin.pin) + '</b><small>Diga-o ao parceiro só quando estiver junto do veículo. Sem este código a viagem não começa.</small></div>' : '') +
         (SAFE.night() ? '<div class="safe-tip night" id="tNight">🌙 Viagem nocturna: partilhe a viagem com alguém de confiança. <a href="#" id="bNight">Partilhar agora</a></div>' : '') +
         '<div class="acts">' + (d.phone ? '<a href="tel:' + esc(d.phone) + '"><i>📞</i>Ligar</a>' : '<button disabled><i>📞</i>Ligar</button>') + '<button id="bWa"><i>🟢</i>' + (SAFE.contact() ? 'Contacto' : 'WhatsApp') + '</button><button id="bShare"><i>📤</i>Partilhar</button><button class="sos" id="bSos2"><i>🆘</i>SOS</button></div>';
     }
     html += '<div style="margin-top:8px"><div class="kv"><span>Partida</span><span>' + esc(t.origin_address || '—') + '</span></div><div class="kv"><span>Destino</span><span>' + esc(t.destination_address || '—') + '</span></div><div class="kv"><span>Preço</span><b>' + mzn(t.total_estimated) + '</b></div><div class="kv"><span>Pagamento</span><span>' + esc(PAY[t.payment_method]) + '</span></div></div>';
-    if (st !== 'em_andamento' && st !== 'passageiro_recolhido') html += '<button class="btn ghost" id="bCancel" style="margin-top:10px">Cancelar viagem</button>';
+    if (st !== 'em_andamento' && st !== 'passageiro_recolhido' && st !== 'procura_motorista' && st !== 'solicitada') html += '<button class="btn line" id="bCancel" style="margin-top:10px">✖ Cancelar viagem</button>';
     $('#sb').innerHTML = html;
     if ($('#bCancel')) $('#bCancel').onclick = function () { cancelTrip('passageiro'); };
+    if ($('#bCancelTop')) $('#bCancelTop').onclick = function () { cancelTrip('passageiro'); };
+    if ($('#bSelfie')) $('#bSelfie').onclick = function () { SELFIE.take(t).then(function () { delete S.pins[t.id]; toast('Selfie guardada. Já pode ver o código de recolha.'); render(); }, function (e) { if (e && !e.cancelled) toast(errMsg(e), true); }); };
     if ($('#bShare')) $('#bShare').onclick = function () { shareText(tripShareText(t)); };
     if ($('#bWa')) $('#bWa').onclick = function () { SAFE.shareTrusted(tripShareText(t)); };
     if ($('#bNight')) $('#bNight').onclick = function (e) { e.preventDefault(); SAFE.shareTrusted(tripShareText(t)); };
@@ -1298,7 +1332,8 @@ SCREENS.conta = function () {
       '<div class="kv"><span>Estado</span><span>' + statusPill(d.status) + '</span></div>' +
       (d.vehicle ? '<div class="kv"><span>Veículo</span><span>' + esc([d.vehicle.make, d.vehicle.model, d.vehicle.colour].filter(Boolean).join(' ')) + '</span></div><div class="kv"><span>Matrícula</span><span class="plate">' + esc(d.vehicle.plate) + '</span></div>' : '') +
       '</div><div class="card"><h3>Documentos</h3>' + ((d.documents || []).length ? d.documents.map(function (x) { var s = DOC_STATUS[x.status] || [x.status, '']; return '<div class="doc"><div class="nm">' + esc(DOC_LABEL[x.doc_type] || x.doc_type) + (x.storage_path === 'presencial' ? '<small>Entrega no escritório</small>' : '') + (x.rejection_reason ? '<small>' + esc(x.rejection_reason) + '</small>' : '') + '</div><span class="pill ' + s[1] + '">' + s[0] + '</span></div>'; }).join('') : '<p class="muted">Sem documentos.</p>') +
-      (d.status === 'pendente' || d.status === 'rejeitado' ? '<button class="btn ghost" id="bDocs" style="margin-top:10px">Enviar / completar documentos</button>' : '') + '</div>';
+      (d.status === 'pendente' || d.status === 'rejeitado' ? '<button class="btn ghost" id="bDocs" style="margin-top:10px">Enviar / completar documentos</button>' : '') + '</div>' +
+      '<div class="card"><h3>🔔 Toque de pedidos</h3><p class="small muted">O telefone toca alto quando chega um pedido, mesmo com a app fechada.</p><button class="btn ghost" id="bToque">Configurar e testar toque</button></div>';
   }
   var tc = SAFE.contact() || {};
   html += '<div class="card" id="cSafe"><h3>🛡️ Segurança</h3><label>Contacto de confiança (recebe a viagem por WhatsApp quando partilha ou usa o SOS)</label>' +
@@ -1306,10 +1341,11 @@ SCREENS.conta = function () {
     '<p class="small muted">Fica só neste telemóvel. ' + (isD ? 'A sua posição só é enviada à MOVAYAKO quando está online ou em viagem.' : 'A sua posição só é enviada quando pede uma viagem, durante a viagem e num SOS.') + '</p>' +
     '<div class="sec" style="margin-top:6px">Pessoas bloqueadas</div><div id="bkList" class="small muted">—</div></div>';
   html += '<div class="card"><button class="btn ghost" id="bFb" style="margin-bottom:10px">💬 Sugestões e reclamações</button>' + (CFG.supportPhone ? '<a class="btn ghost" style="margin-bottom:10px" href="tel:' + esc(CFG.supportPhone) + '">📞 Ajuda MOVAYAKO</a>' : '') +
-    '<button class="btn ghost" id="bSwitch" style="margin-bottom:10px">' + (isD ? '🙋 Mudar para «Quero viajar»' : '🚗 Mudar para «Quero conduzir»') + '</button><button class="btn dark" id="bOut">Terminar sessão</button></div><p class="small muted center">MOVAYAKO ' + VERSION + ' · Manica e Tete</p>';
+    '<button class="btn ghost" id="bSwitch" style="margin-bottom:10px">' + (isD ? '🙋 Mudar para «Quero viajar»' : '🚗 Mudar para «Quero conduzir»') + '</button><button class="btn dark" id="bOut">Terminar sessão</button></div><p class="small muted center ver-tap">MOVAYAKO ' + VERSION + ' · ' + esc(areaTxt()) + '</p>';
   page('Conta', function () { go(isD ? 'parceiro' : 'passageiro'); }, html);
   $$('.chip[data-p]').forEach(function (b) { b.onclick = function () { S.pay = b.dataset.p; LS.set('pay', S.pay); go('conta'); }; });
   if ($('#bDocs')) $('#bDocs').onclick = function () { go('registo', { step: 4 }); };
+  if ($('#bToque')) $('#bToque').onclick = function () { S.prevScreen = 'conta'; go('toque'); };
   $('#bFb').onclick = function () { go('feedback'); };
   $('#tcS').onclick = function () {
     var ph = $('#tcP').value.trim();
@@ -1430,7 +1466,7 @@ SCREENS.registo = function (o) {
 var DRV = {
   t: null, on: false,
   start: function () { if (DRV.on) return; DRV.on = true; DRV.watch(); DRV.poll(); },
-  stop: function () { DRV.on = false; clearTimeout(DRV.t); stopWatch(); hideOffer(); wake(false); S.drv = null; },
+  stop: function () { RING.offline(); DRV.on = false; clearTimeout(DRV.t); stopWatch(); hideOffer(); wake(false); S.drv = null; },
   watch: function () {
     startWatch(function (me) { if (S.screen === 'parceiro') MAPV.marker('me', me, myVehicleHtml(), { rot: me.heading }); reportLocation(false); });
   },
@@ -1452,6 +1488,7 @@ var DRV = {
         }).catch(function () {});
       }
       if (r.offer && !r.active_trip) showOffer(r.offer); else hideOffer();
+      RING.sync(r);
       if (S.screen === 'parceiro') dRender();
       DRV.t = setTimeout(DRV.poll, (r.is_online || r.active_trip) ? CFG.pollSeconds * 1000 : 15000);
     }).catch(function (e) {
@@ -1509,6 +1546,7 @@ function dRender() {
     var step = STEP[t.status] || 0, pas = t.passenger || {};
     html += '<div class="steps">' + [1, 2, 3, 4].map(function (i) { return '<i class="' + (step >= i ? 'on' : '') + '"></i>'; }).join('') + '</div>' +
       '<div class="row" style="align-items:flex-start"><div class="grow"><div class="status-title">' + esc(t.status === 'aceite' || t.status === 'motorista_a_caminho' ? 'Vá buscar o passageiro' : TRIP_STATUS[t.status]) + '</div><div class="small muted">#' + t.trip_number + ' · ' + esc(PAY[t.payment_method]) + '</div></div><div class="big" style="font-size:24px;flex:0 0 auto">' + mzn(t.total_estimated) + '</div></div>' +
+      SELFIE.partnerHtml(t) +
       '<div class="driver" style="margin-top:12px"><div class="avatar">' + esc(initials(pas.name)) + '</div><div class="grow"><b class="ell" style="display:block">' + esc(pas.name || '') + '</b><div class="small muted">★ ' + (pas.rating_avg ? Number(pas.rating_avg).toFixed(1) : 'novo') + '</div></div>' + (pas.phone ? '<a class="icon-btn" style="box-shadow:none;background:var(--chip);text-decoration:none" href="tel:' + esc(pas.phone) + '" aria-label="Ligar">📞</a>' : '') + '</div>' +
       '<div style="margin-top:8px"><div class="kv"><span>🟢 Recolha</span><span>' + esc(t.origin_address || '—') + '</span></div><div class="kv"><span>🟥 Destino</span><span>' + esc(t.destination_address || '—') + '</span></div></div>' +
       '<div class="acts" style="grid-template-columns:repeat(3,1fr)"><button id="bNav"><i>🧭</i>Navegar</button>' + (t.status !== 'em_andamento' ? '<button id="bDC"><i>✖</i>Cancelar</button>' : '<button id="bShareD"><i>📤</i>Partilhar</button>') + '<button class="sos" id="bDSOS"><i>🆘</i>SOS</button></div>' +
@@ -1516,6 +1554,7 @@ function dRender() {
       (t.status === 'aceite' || t.status === 'motorista_a_caminho' ? '<p class="tiny muted" style="margin:6px 0 0">Ao chegar, peça ao passageiro o código de recolha (4 algarismos).</p>' : '') +
       (next ? '<button class="btn ' + (next[0] === 'concluida' ? 'ok' : '') + '" id="bNext" style="margin-top:6px">' + next[1] + '</button>' : '');
     sb.innerHTML = html;
+    SELFIE.partnerBind(t);
     $('#bNav').onclick = function () { openExternal('https://www.google.com/maps/dir/?api=1&travelmode=driving&destination=' + goTo.lat + ',' + goTo.lon); };
     if ($('#bDC')) $('#bDC').onclick = function () { S.trip = t; cancelTrip('motorista'); };
     if ($('#dPin')) $('#dPin').oninput = function () { S.dPinVal = this.value.replace(/\D/g, '').slice(0, 4); };
@@ -1585,10 +1624,10 @@ function toggleOnlineGo() {
   }).catch(function (e) { b.disabled = false; toast(errMsg(e), true); });
 }
 var offerTimer;
-function hideOffer() { var o = $('#offer'); if (o) o.remove(); clearInterval(offerTimer); S.offerShown = null; if (S.screen === 'parceiro' && !(S.drv && S.drv.active_trip)) { MAPV.marker('oa', null); MAPV.marker('ob', null); MAPV.line('offer', null); } }
+function hideOffer() { RING.stop(); var o = $('#offer'); if (o) o.remove(); clearInterval(offerTimer); S.offerShown = null; if (S.screen === 'parceiro' && !(S.drv && S.drv.active_trip)) { MAPV.marker('oa', null); MAPV.marker('ob', null); MAPV.line('offer', null); } }
 function showOffer(of) {
   if (S.offerShown === of.offer_id && $('#offer')) return;
-  hideOffer(); S.offerShown = of.offer_id; beep();
+  hideOffer(); S.offerShown = of.offer_id; RING.start(of);
   var t = of.trip || {};
   if (S.screen === 'parceiro' && t.origin && t.destination) {
     MAPV.marker('oa', t.origin, '<div class="mk-a">A</div>'); MAPV.marker('ob', t.destination, '<div class="mk-b">B</div>');
@@ -1788,9 +1827,850 @@ function wake(on) {
   } catch (e) {}
 }
 
+
+/* ================= MOVAYAKO 1.1.0 =================
+ * RCFG  configuração lida do servidor (app_config)        LUG  lugares de Chimoio (mv_lugares) + rótulos no mapa
+ * UPD   actualização automática (version.json + SW)        SELFIE selfie por viagem → código de recolha
+ * ADM   página de administração escondida (7 toques na versão)   aparência (tema + cor) */
+
+function areaTxt() { var r = LS.get('rcfg', null); return (r && r.area_texto) || 'Chimoio'; }
+
+/* ---------------- configuração do servidor ---------------- */
+var RCFG = {
+  apply: function (c) {
+    if (!c) return;
+    CFG.remote = c;
+    if (c.apoio_telefone) CFG.supportPhone = c.apoio_telefone;
+    var b = $('#aviso');
+    if (c.aviso && LS.get('avisoFechado', '') !== c.aviso) {
+      if (!b) { b = document.createElement('div'); b.id = 'aviso'; b.className = 'aviso'; document.body.appendChild(b); }
+      b.innerHTML = '<span>' + esc(c.aviso) + '</span><button aria-label="Fechar">×</button>';
+      b.querySelector('button').onclick = function () { LS.set('avisoFechado', c.aviso); b.remove(); };
+    } else if (b) b.remove();
+  },
+  load: function () {
+    RCFG.apply(LS.get('rcfg', null));
+    if (!CFG.supabaseUrl) return Promise.resolve();
+    return API.rpcAnon('app_config').then(function (c) { LS.set('rcfg', c); RCFG.apply(c); }).catch(function () {});
+  }
+};
+
+/* ---------------- cidades: cache das cidades activas ---------------- */
+(function () {
+  var cached = LS.get('cidades', null);
+  if (cached && cached.length) CITY.list = cached;
+  else CITY.list = CITY.list.filter(function (c) { return c.code === 'CHIMOIO'; }).concat(CITY.list.length ? [] : []);
+  var orig = CITY.load;
+  CITY.load = function () { return orig().then(function () { if (CITY.list && CITY.list.length) LS.set('cidades', CITY.list); }); };
+})();
+
+/* ---------------- lugares de Chimoio ---------------- */
+function chave(p) {   // igual a public.mv_chave() no servidor
+  var s = String(p || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/ç/g, 'c');
+  s = s.replace(/[^a-z0-9]+/g, ' ').trim().replace(/^bairro (de |do |da )?/, '');
+  s = s.replace(/tch/g, 'c').replace(/ch/g, 'c').replace(/sh/g, 'c').replace(/x/g, 'c').replace(/dj/g, 'j').replace(/ny/g, 'n').replace(/nh/g, 'n')
+       .replace(/qu/g, 'k').replace(/ph/g, 'f').replace(/w/g, 'u').replace(/y/g, 'i').replace(/([a-z])\1+/g, '$1');
+  return s;
+}
+function lev1(a, b) {   // distância de edição ≤ 1?
+  if (a === b) return true; if (Math.abs(a.length - b.length) > 1) return false;
+  var i = 0, j = 0, e = 0;
+  while (i < a.length && j < b.length) { if (a[i] === b[j]) { i++; j++; continue; } if (++e > 1) return false; if (a.length > b.length) i++; else if (b.length > a.length) j++; else { i++; j++; } }
+  return e + (a.length - i) + (b.length - j) <= 1;
+}
+var LUG_SKIP_MAP = { 'Rua': 1, 'Rio': 1, 'Paragem': 1, 'Posto administrativo': 1, 'Cidade': 1 };
+var LUG_AREA = { 'Bairro': 1, 'Povoação': 1, 'Localidade': 1, 'Vila': 1 };
+var LUG = {
+  list: null,
+  set: function (d) {
+    if (!d || !d.lugares) return;
+    LUG.versao = d.versao;
+    LUG.list = d.lugares.map(function (r) {
+      var names = [r[1]].concat(r[6] || []);
+      return { id: r[0], name: r[1], type: r[2], lat: +r[3], lon: +r[4], aprox: !!r[5], aliases: r[6] || [], prio: r[7], posto: r[8], nota: r[9],
+               keys: names.map(chave).filter(Boolean) };
+    });
+    if (MAPV.m && MAPV.kind === 'gl' && MAPV.ready) LUG.mapLabels(MAPV.m);
+  },
+  load: function () {
+    var c = LS.get('lug110', null);
+    if (c) LUG.set(c.d);
+    if (!CFG.supabaseUrl || (c && Date.now() - c.ts < 6 * 3600e3)) return Promise.resolve();
+    return API.rpcAnon('app_locais_todos', { p_cidade: 'CHIMOIO' }).then(function (d) {
+      if (d && d.lugares && d.lugares.length) { LS.set('lug110', { ts: Date.now(), d: d }); LUG.set(d); }
+    }).catch(function () {});
+  },
+  out: function (p) { return !CITY.at(p); },
+  fmt: function (x, alias) {
+    var sub = x.type + (x.aprox ? ' · posição aproximada' : '') + (x.posto ? ' · ' + x.posto : '') + ' · Chimoio';
+    return { lat: x.lat, lon: x.lon, name: x.name, address: (alias ? '«' + alias + '» · ' : '') + sub, src: 'lugar', aprox: x.aprox, out: LUG.out(x) };
+  },
+  search: function (q, near) {
+    if (!LUG.list) return null;
+    var k = chave(q); if (k.length < 2) return [];
+    var out = [];
+    LUG.list.forEach(function (x) {
+      var s = 0;
+      x.keys.forEach(function (key) {
+        var v = key === k ? 100 : key.indexOf(k) === 0 ? 85 : key.indexOf(' ' + k) >= 0 ? 70 : key.indexOf(k) >= 0 ? 55 :
+                (k.length >= 4 && (lev1(key.slice(0, k.length), k) || lev1(key.slice(0, k.length + 1), k))) ? 45 : 0;
+        if (v > s) s = v;
+      });
+      if (!s) return;
+      s -= x.prio; if (near) s -= Math.min(10, haversine(near, x) / 3000);
+      out.push({ s: s, x: x });
+    });
+    out.sort(function (a, b) { return b.s - a.s; });
+    var res = out.slice(0, 8).map(function (o) { return LUG.fmt(o.x); });
+    return res.length ? res : null;
+  },
+  server: function (q, near) {
+    if (!CFG.supabaseUrl) return Promise.resolve(null);
+    return API.rpcAnon('app_locais_procurar', { p_q: q, p_lat: near ? near.lat : null, p_lon: near ? near.lon : null, p_limite: 8 }).then(function (l) {
+      return (l || []).map(function (x) {
+        var r = LUG.fmt({ lat: +x.lat, lon: +x.lon, name: x.nome, type: x.tipo, aprox: x.aproximado, posto: x.posto }, x.alias && chave(x.alias) !== chave(x.nome) ? x.alias : null);
+        r.out = x.dentro_area === false; return r;
+      });
+    }).catch(function () { return null; });
+  },
+  merge: function (a, b) {
+    var seen = {}, out = [];
+    (a || []).concat(b || []).forEach(function (x) { var k = chave(x.name) + '|' + x.lat.toFixed(3); if (!seen[k]) { seen[k] = 1; out.push(x); } });
+    return out.slice(0, 12);
+  },
+  reverse: function (p) {
+    if (!LUG.list || !p) return null;
+    var pt = null, pd = 1e12, ba = null, bd = 1e12;
+    LUG.list.forEach(function (x) {
+      var d = haversine(p, x);
+      if (LUG_AREA[x.type]) { if (d < bd) { bd = d; ba = x; } }
+      else if (!LUG_SKIP_MAP[x.type] && x.type !== 'Monte' && d < pd) { pd = d; pt = x; }
+    });
+    var c = CITY.at(p);
+    var area = ba && bd < 2500 ? (ba.type === 'Bairro' && !/^bairro/i.test(ba.name) ? 'Bairro ' + ba.name : ba.name) : null;
+    if (pt && pd < 120) return 'Perto de ' + pt.name + (area ? ', ' + area : c ? ', ' + c.nome : '');
+    if (area) return area + (c ? ', ' + c.nome : '');
+    return null;
+  },
+  mapLabels: function (m) {
+    if (!LUG.list || !m || !m.getStyle || MAPV.kind !== 'gl') return;
+    var feats = LUG.list.filter(function (x) { return !LUG_SKIP_MAP[x.type]; }).map(function (x) {
+      var a = !!LUG_AREA[x.type];
+      return { type: 'Feature', geometry: { type: 'Point', coordinates: [x.lon, x.lat] },
+               properties: { t: (!a && x.aprox ? '≈ ' : '') + x.name, g: a ? 'a' : 'b', ap: x.aprox ? 1 : 0, p: x.prio } };
+    });
+    var data = { type: 'FeatureCollection', features: feats }, dk = THEME.dark();
+    if (m.getSource('mvlug')) { m.getSource('mvlug').setData(data); return; }
+    m.addSource('mvlug', { type: 'geojson', data: data });
+    m.addLayer({ id: 'mvlug-area', type: 'symbol', source: 'mvlug', minzoom: 11.5, filter: ['==', ['get', 'g'], 'a'],
+      layout: { 'text-field': ['get', 't'], 'text-font': ['Noto Sans Bold'], 'text-size': ['interpolate', ['linear'], ['zoom'], 11.5, 10.5, 16, 14],
+                'text-transform': 'uppercase', 'text-letter-spacing': 0.06, 'symbol-sort-key': ['get', 'p'], 'text-max-width': 8 },
+      paint: { 'text-color': dk ? '#cfd5dd' : '#4a505a', 'text-halo-color': dk ? '#0d0f12' : '#ffffff', 'text-halo-width': 1.6, 'text-opacity': ['case', ['==', ['get', 'ap'], 1], 0.82, 1] } });
+    m.addLayer({ id: 'mvlug-pt-c', type: 'circle', source: 'mvlug', minzoom: 14.5, filter: ['==', ['get', 'g'], 'b'],
+      paint: { 'circle-radius': 3.5, 'circle-color': getComputedStyle(document.documentElement).getPropertyValue('--brand').trim() || '#E60023', 'circle-stroke-color': '#fff', 'circle-stroke-width': 1.2 } });
+    m.addLayer({ id: 'mvlug-pt', type: 'symbol', source: 'mvlug', minzoom: 14.5, filter: ['==', ['get', 'g'], 'b'],
+      layout: { 'text-field': ['get', 't'], 'text-font': ['Noto Sans Regular'], 'text-size': 11.5, 'text-offset': [0, 0.9], 'text-anchor': 'top', 'text-optional': true, 'text-max-width': 9, 'symbol-sort-key': ['get', 'p'] },
+      paint: { 'text-color': dk ? '#e8ebef' : '#2b2f36', 'text-halo-color': dk ? '#0d0f12' : '#ffffff', 'text-halo-width': 1.4 } });
+  }
+};
+
+/* ---------------- actualização automática ---------------- */
+function vcmp(a, b) {
+  var x = String(a || '0').split('.'), y = String(b || '0').split('.');
+  for (var i = 0; i < Math.max(x.length, y.length); i++) { var p = parseInt(x[i] || 0, 10) || 0, q = parseInt(y[i] || 0, 10) || 0; if (p !== q) return p < q ? -1 : 1; }
+  return 0;
+}
+var UPD = {
+  last: 0, reg: null, want: false, pending: null,
+  remote: function () { return CFG.remoteAppUrl || 'https://zanogey.github.io/movayako/app/'; },
+  init: function () {
+    if (!IS_BUNDLED && 'serviceWorker' in navigator && location.protocol === 'https:') {
+      navigator.serviceWorker.register('sw.js').then(function (r) { UPD.reg = r; }).catch(function (e) { console.warn('sw', e); });
+      navigator.serviceWorker.addEventListener('controllerchange', function () { if (UPD.want && !UPD.reloading) { UPD.reloading = true; location.reload(); } });
+    }
+    window.__mvResume = function () { try { RING.adopt(); } catch (e) {} UPD.check(true); try { CONTA.t = 0; CONTA.check(); } catch (e) {} try { RING.take(); if (S.screen === 'toque') go('toque'); } catch (e) {} };
+    document.addEventListener('visibilitychange', function () { if (document.visibilityState === 'visible') UPD.check(); });
+    setInterval(function () { if (UPD.pending) UPD.apply(UPD.pending); else UPD.check(); }, 20 * 60e3);
+    setInterval(function () { if (UPD.pending) UPD.apply(UPD.pending); }, 20e3);
+    setTimeout(function () { UPD.check(true); }, 4000);
+  },
+  safe: function () {
+    if ($('#modal') || $('#search') || $('#offer') || $('#drawer')) return false;
+    if (S.drv && S.drv.active_trip) return false;
+    if (S.screen === 'passageiro') return S.pstate === 'idle';
+    return ['escolha', 'parceiro', 'auth', 'loading', 'historico', 'conta', 'lugares', 'ganhos', 'aparencia', 'toque'].indexOf(S.screen) >= 0;
+  },
+  check: function (force) {
+    if (!force && Date.now() - UPD.last < 60e3) return;
+    UPD.last = Date.now();
+    var url = IS_BUNDLED ? UPD.remote() + 'version.json?t=' + Date.now() : 'version.json?t=' + Date.now();
+    fetch(url, { cache: 'no-store' }).then(function (r) { return r.ok ? r.json() : null; }).then(function (j) {
+      if (!j || !j.version) return;
+      UPD.remoteVersion = j.version;
+      if (IS_BUNDLED) {   // APK aberto com a cópia incluída: passar para a app publicada se for igual ou mais recente
+        if (NATIVE && NATIVE.reloadRemote && j.apk_shell >= 1 && vcmp(j.version, VERSION) >= 0) UPD.apply(j.version);
+      } else if (vcmp(j.version, VERSION) > 0) UPD.apply(j.version);
+    }).catch(function () {});
+  },
+  apply: function (v) {
+    if (!UPD.safe()) { UPD.pending = v; return; }
+    UPD.pending = null; UPD.want = true;
+    toast('Nova versão ' + v + ' — a actualizar…');
+    if (IS_BUNDLED && NATIVE && NATIVE.reloadRemote) { setTimeout(function () { try { NATIVE.reloadRemote(); } catch (e) {} }, 900); return; }
+    var go2 = function () { if (!UPD.reloading) { UPD.reloading = true; location.reload(); } };
+    if (UPD.reg) UPD.reg.update().then(function () { if (UPD.reg.waiting) UPD.reg.waiting.postMessage('skip'); setTimeout(go2, 1500); }, function () { setTimeout(go2, 800); });
+    else setTimeout(go2, 900);
+  }
+};
+
+/* ---------------- selfie de segurança (por viagem) ---------------- */
+var SELFIE = {
+  stream: null, part: {},
+  tipHtml: function () { return '<p class="tiny muted" style="margin:10px 0 0">🛡️ Depois de o parceiro aceitar, tira uma selfie rápida para ver o código de recolha. O parceiro vê a foto para o reconhecer — protege os dois lados.</p>'; },
+  pinBoxHtml: function (pin) {
+    return '<div class="pin-box selfie-box" id="tSelfie"><span>📸 Selfie de segurança</span><small>' + esc(pin.mensagem || 'Tire uma selfie para ver o código de recolha.') +
+      ' Só o parceiro desta viagem e a MOVAYAKO a vêem; é apagada após 30 dias.</small><button class="btn" id="bSelfie" style="margin-top:10px">Tirar selfie e ver o código</button></div>';
+  },
+  stop: function () { if (SELFIE.stream) { try { SELFIE.stream.getTracks().forEach(function (t) { t.stop(); }); } catch (e) {} } SELFIE.stream = null; },
+  take: function (t) {
+    return new Promise(function (resolve, reject) {
+      var md = navigator.mediaDevices;
+      if (!md || !md.getUserMedia) return reject(new Error('A câmara não está disponível aqui. Actualize a app MOVAYAKO ou abra-a no Chrome/Safari.'));
+      var blob = null;
+      modal('<h2>Selfie de segurança</h2><p class="small muted" style="margin-top:0">Câmara da frente, cara bem visível e com luz. Protege os dois lados: o parceiro reconhece-o na recolha.</p>' +
+        '<div class="cam"><video id="sV" playsinline autoplay muted></video><img id="sI" class="hidden" alt="Pré-visualização da selfie"><div class="cam-msg" id="sM">A abrir a câmara…</div></div>' +
+        '<div class="row" style="margin-top:12px"><button class="btn ghost" id="sNo">Cancelar</button><button class="btn" id="sShot" disabled>📸 Tirar</button></div>', function (m) {
+        var v = $('#sV', m), img = $('#sI', m), shot = $('#sShot', m), no = $('#sNo', m), msg = $('#sM', m);
+        var cancel = function () { SELFIE.stop(); closeModal(); var e = new Error('cancelado'); e.cancelled = true; reject(e); };
+        no.onclick = function () { if (blob) { blob = null; img.classList.add('hidden'); v.classList.remove('hidden'); shot.textContent = '📸 Tirar'; no.textContent = 'Cancelar'; return; } cancel(); };
+        m.onclick = function (e) { if (e.target === m) cancel(); };
+        md.getUserMedia({ video: { facingMode: { ideal: 'user' }, width: { ideal: 720 }, height: { ideal: 960 } }, audio: false }).then(function (st) {
+          SELFIE.stream = st; v.srcObject = st; msg.textContent = ''; shot.disabled = false;
+        }, function (e) {
+          msg.textContent = (e && e.name === 'NotAllowedError') ? 'Sem permissão para a câmara. Permita a câmara à MOVAYAKO nas definições do telemóvel e tente de novo.' : 'Não foi possível abrir a câmara da frente.';
+        });
+        shot.onclick = function () {
+          if (blob) {   // usar esta foto
+            busy(shot, true);
+            var path = API.uid() + '/viagem-' + t.id + '-' + Date.now() + '.jpg';
+            API.upload(path, blob, 'selfies-passageiros').then(function () { return API.rpc('app_selfie_registar', { p_trip_id: t.id, p_path: path }); })
+              .then(function () { SELFIE.stop(); closeModal(); resolve(); })
+              .catch(function (e) { busy(shot, false); toast(errMsg(e), true); });
+            return;
+          }
+          var w = v.videoWidth, h = v.videoHeight; if (!w || !h) return toast('A câmara ainda não está pronta.', true);
+          var k = Math.min(1, 720 / Math.max(w, h)), c = document.createElement('canvas'); c.width = Math.round(w * k); c.height = Math.round(h * k);
+          c.getContext('2d').drawImage(v, 0, 0, c.width, c.height);
+          c.toBlob(function (b) {
+            if (!b || b.size < 4000) return toast('A foto ficou escura ou vazia. Tente de novo com mais luz.', true);
+            blob = b; img.src = URL.createObjectURL(b); img.classList.remove('hidden'); v.classList.add('hidden');
+            shot.textContent = '✅ Usar esta'; no.textContent = '↺ Repetir';
+          }, 'image/jpeg', 0.82);
+        };
+      });
+    });
+  },
+  // ecrã do parceiro: selfie do passageiro desta viagem (aparece logo que ele a tira)
+  partnerHtml: function (t) {
+    if (['aceite', 'motorista_a_caminho', 'motorista_chegou'].indexOf(t.status) < 0) return '';
+    var c = SELFIE.part[t.id];
+    if (c && c.url) return '<div class="p-selfie"><img id="pSelfieImg" src="' + esc(c.url) + '" alt="Selfie do passageiro"><div><b>' + esc(c.nome || '') + '</b><small>Selfie de segurança desta viagem. Confirme que é a mesma pessoa antes de iniciar.</small></div></div>';
+    return '<div class="p-selfie wait"><div class="ph">📸</div><div><small>O passageiro tira uma selfie de segurança antes de receber o código de recolha. A foto aparece aqui.</small></div></div>';
+  },
+  partnerBind: function (t) {
+    if ($('#pSelfieImg')) $('#pSelfieImg').onclick = function () { modal('<img src="' + esc(SELFIE.part[t.id].url) + '" style="width:100%;border-radius:16px" alt="Selfie do passageiro"><p class="center"><b>' + esc(SELFIE.part[t.id].nome || '') + '</b></p><button class="btn ghost" id="mOk">Fechar</button>', function (m) { $('#mOk', m).onclick = closeModal; }); };
+    if (['aceite', 'motorista_a_caminho', 'motorista_chegou'].indexOf(t.status) < 0) return;
+    var c = SELFIE.part[t.id] || (SELFIE.part[t.id] = {});
+    if (c.url && Date.now() - c.at < 8 * 60e3) return;
+    if (c.busy || (c.tried && Date.now() - c.tried < 6000)) return;
+    c.busy = true; c.tried = Date.now();
+    API.rpcOpt('app_viagem_selfie', { p_trip_id: t.id }, null).then(function (r) {
+      if (!r || !r.path) return;
+      return API.sign(r.bucket || 'selfies-passageiros', r.path, 900).then(function (u) { c.url = u; c.nome = r.nome; c.at = Date.now(); if (S.screen === 'parceiro') dRender(); });
+    }).catch(function (e) { console.warn('selfie', e.message); }).then(function () { c.busy = false; });
+  }
+};
+(function () { var cm = closeModal; closeModal = function () { SELFIE.stop(); cm(); }; })();
+
+/* ---------------- aparência ---------------- */
+SCREENS.aparencia = function () {
+  var back = function () { var p = S.prevScreen; S.prevScreen = null; if (p && p !== 'aparencia' && SCREENS[p]) go(p); else if (API.session && S.role) boot(); else go('escolha'); };
+  var pg = page('Temas e aparência', back,
+    '<div class="card"><h3>Tema</h3><div class="seg" id="thSeg">' + [['claro', '☀️ Claro'], ['escuro', '🌙 Escuro'], ['auto', '⚙️ Automático']].map(function (t) { return '<button data-t="' + t[0] + '" class="' + (THEME.pref() === t[0] ? 'on' : '') + '">' + t[1] + '</button>'; }).join('') + '</div>' +
+    '<p class="small muted">Automático segue o tema do telemóvel.</p></div>' +
+    '<div class="card"><h3>Cor de destaque</h3><div class="swatches">' + Object.keys(ACCENTS).map(function (k) { return '<button class="sw ' + (THEME.accent() === k ? 'on' : '') + '" data-a="' + k + '" style="--c:' + ACCENTS[k][1] + '"><i></i><span>' + ACCENTS[k][0] + '</span></button>'; }).join('') + '</div>' +
+    '<div style="height:12px"></div><button class="btn" disabled style="opacity:1">Exemplo de botão</button></div>' +
+    '<p class="tiny muted center">Fica guardado só neste telemóvel.</p><p class="tiny muted center ver-tap">MOVAYAKO ' + VERSION + '</p>');
+  $$('#thSeg button').forEach(function (b) { b.onclick = function () { LS.set('theme', b.dataset.t); THEME.apply(); go('aparencia'); }; });
+  $$('.sw[data-a]').forEach(function (b) { b.onclick = function () { LS.set('accent', b.dataset.a); THEME.apply(); go('aparencia'); }; });
+};
+
+/* ---------------- administração escondida ---------------- */
+var ADM = {
+  token: null, tab: 'resumo', q: '', estado: '', data: {},
+  rpc: function (fn, args) {
+    args = args || {}; args.p_token = ADM.token;
+    return API.rpc(fn, args).catch(function (e) {
+      if (/Sessão de administração expirada/i.test(e.message || '') || (e.body && e.body.hint === 'MVADM_SESSAO')) { ADM.token = null; toast('Sessão de administração terminou. Introduza o código.', true); go('admin'); }
+      throw e;
+    });
+  },
+  pill: function (s) { return '<span style="flex:0 0 auto">' + ADM.pill0(s) + '</span>'; },
+  pill0: function (s) { var m = { pendente: 'y', aprovado: 'ok', activo: 'ok', rejeitado: 'red', suspenso: 'red', bloqueado: 'red', concluida: 'ok', cancelada: 'red', sem_motorista: 'red', expirada: 'red' }; return '<span class="pill ' + (m[s] || '') + '">' + esc(s) + '</span>'; },
+  view: function (bucket, path) {
+    if (!path || path === 'presencial') return toast('Documento entregue no escritório (sem ficheiro).');
+    API.sign(bucket, path, 300).then(function (u) {
+      if (/\.pdf($|\?)/i.test(path)) return openExternal(u);
+      modal('<img src="' + esc(u) + '" style="width:100%;border-radius:14px;background:var(--chip)" alt="Documento"><button class="btn ghost" id="mOk" style="margin-top:10px">Fechar</button>', function (m) { $('#mOk', m).onclick = closeModal; });
+    }).catch(function (e) { toast(errMsg(e), true); });
+  }
+};
+var VTAP = { n: 0, t: 0 };
+document.addEventListener('click', function (e) {
+  if (!e.target || !e.target.closest || !e.target.closest('.ver-tap')) return;
+  if (Date.now() - VTAP.t > 5000) VTAP.n = 0;
+  VTAP.t = Date.now(); VTAP.n++;
+  if (VTAP.n >= 7) { VTAP.n = 0; closeDrawer(); closeModal(); S.prevScreen = S.screen; go('admin'); }
+}, true);
+
+SCREENS.admin = function () {
+  var back = function () { if (API.session && S.role) boot(); else go('escolha'); };
+  if (!API.session) { page('', back, '<div class="card"><h2>Entre primeiro</h2><p class="muted">Entre com a sua conta e volte aqui.</p><button class="btn" id="aIn">Entrar</button></div>'); $('#aIn').onclick = function () { if (!S.role) { S.role = 'passageiro'; LS.set('role', S.role); } go('auth', { mode: 'entrar' }); }; return; }
+  if (ADM.token) return SCREENS.adminPainel();
+  page('', back, '<div class="center" style="padding:40px"><div class="spinner dk"></div></div>');
+  API.rpc('app_admin_estado').then(function (st) {
+    if (S.screen !== 'admin') return;
+    if (!st || !st.admin) { page('', back, '<div class="card"><h2>Sem acesso</h2><p class="muted">Esta área não está disponível para esta conta.</p></div>'); return; }
+    if (!st.codigo_definido) {
+      page('Administração', back, '<div class="card"><h2>Defina o seu código</h2><p class="small muted">Primeira vez: escolha um código de administração (6 a 32 caracteres). Só esta conta o pode usar. Não o partilhe — a MOVAYAKO não o consegue ver nem recuperar.</p>' +
+        '<label>Código novo</label><input id="c1" type="password" autocomplete="new-password"><label>Repita o código</label><input id="c2" type="password" autocomplete="new-password"><div style="height:14px"></div><button class="btn" id="cGo">Guardar código</button></div>');
+      $('#cGo').onclick = function () {
+        var b = this, a = $('#c1').value, c = $('#c2').value;
+        if (a.length < 6) return toast('O código tem de ter pelo menos 6 caracteres.', true);
+        if (a !== c) return toast('Os dois códigos não são iguais.', true);
+        busy(b, true);
+        API.rpc('app_admin_definir_codigo', { p_codigo: a }).then(function (r) { ADM.token = r.token; toast('Código guardado'); go('admin'); }).catch(function (e) { busy(b, false); toast(errMsg(e), true); });
+      };
+      return;
+    }
+    page('Administração', back, '<div class="card"><h2>Código de administração</h2>' + (st.bloqueado_ate ? '<p class="pill red">Bloqueado até ' + esc(dt(st.bloqueado_ate)) + '</p>' : '') +
+      '<label>Código</label><input id="cA" type="password" autocomplete="current-password"><div style="height:14px"></div><button class="btn" id="cGo">Entrar</button><p class="tiny muted">5 tentativas erradas bloqueiam durante 15 minutos.</p></div>');
+    $('#cGo').onclick = function () {
+      var b = this; busy(b, true);
+      API.rpc('app_admin_entrar', { p_codigo: $('#cA').value }).then(function (r) {
+        busy(b, false);
+        if (r && r.ok) { ADM.token = r.token; ADM.tab = 'resumo'; go('admin'); return; }
+        toast((r && r.mensagem) || 'Código errado.' + (r && r.restantes != null ? ' Restam ' + r.restantes + '.' : ''), true); $('#cA').value = '';
+      }).catch(function (e) { busy(b, false); toast(errMsg(e), true); });
+    };
+  }).catch(function (e) { page('', back, '<div class="card"><h2>Sem ligação</h2><p class="muted">' + esc(errMsg(e)) + '</p></div>'); });
+};
+
+SCREENS.adminPainel = function () {
+  S.screen = 'admin';
+  var tabs = [['resumo', 'Resumo'], ['parceiros', 'Parceiros'], ['passageiros', 'Passageiros'], ['mapa', 'Mapa'], ['viagens', 'Hoje'], ['decisoes', 'Decisões']];
+  var pg = page('Administração', function () { if (API.session && S.role) boot(); else go('escolha'); },
+    '<div class="seg adm-tabs" id="admTabs">' + tabs.map(function (t) { return '<button data-t="' + t[0] + '" class="' + (ADM.tab === t[0] ? 'on' : '') + '">' + t[1] + '</button>'; }).join('') + '</div><div id="admBody"><div class="center" style="padding:30px"><div class="spinner dk"></div></div></div>' +
+    '<div class="row" style="margin-top:18px"><button class="btn ghost sm" id="admCode">Mudar código</button><button class="btn line sm" id="admOut">Sair da administração</button></div><p class="tiny muted center">Decisões sobre contas exigem motivo e ficam registadas (quem, quando, porquê).</p>');
+  $$('#admTabs button').forEach(function (b) { b.onclick = function () { ADM.tab = b.dataset.t; MAPV.destroy(); clearTimeout(ADM.mt); go('admin'); }; });
+  $('#admOut').onclick = function () { API.rpc('app_admin_sair', { p_token: ADM.token }).catch(function () {}); ADM.token = null; if (API.session && S.role) boot(); else go('escolha'); };
+  $('#admCode').onclick = function () {
+    modal('<h2>Mudar código</h2><label>Código actual</label><input id="m1" type="password"><label>Código novo</label><input id="m2" type="password"><label>Repita o novo</label><input id="m3" type="password"><div style="height:12px"></div><div class="row"><button class="btn ghost" id="mNo">Cancelar</button><button class="btn" id="mOk">Guardar</button></div>', function (m) {
+      $('#mNo', m).onclick = closeModal;
+      $('#mOk', m).onclick = function () {
+        if ($('#m2', m).value !== $('#m3', m).value) return toast('Os códigos novos não são iguais.', true);
+        var b = this; busy(b, true);
+        ADM.rpc('app_admin_mudar_codigo', { p_actual: $('#m1', m).value, p_novo: $('#m2', m).value }).then(function () { closeModal(); toast('Código mudado'); }).catch(function (e) { busy(b, false); toast(errMsg(e), true); });
+      };
+    });
+  };
+  var body = $('#admBody');
+  var fail = function (e) { if (body) body.innerHTML = '<div class="card"><p class="muted">' + esc(errMsg(e)) + '</p></div>'; };
+  if (ADM.tab === 'resumo') {
+    ADM.rpc('app_admin_resumo').then(function (r) {
+      var k = function (n, l) { return '<div><b>' + esc(n) + '</b><span>' + esc(l) + '</span></div>'; }, pe = r.parceiros_estado || {}, ve = r.viagens_hoje_estado || {};
+      body.innerHTML = '<div class="earn adm-k">' + k(r.passageiros, 'Passageiros (+' + r.passageiros_hoje + ' hoje)') + k(r.parceiros, 'Parceiros') + k(r.online, 'Online agora') + '</div>' +
+        '<div class="earn adm-k">' + k(r.parceiros_pendentes, 'À espera de aprovação') + k(r.viagens_hoje, 'Viagens hoje') + k(r.sos_abertos, 'SOS por fechar') + '</div>' +
+        '<div class="card"><h3>Parceiros por estado</h3>' + Object.keys(pe).map(function (s) { return '<div class="kv"><span>' + ADM.pill(s) + '</span><b>' + pe[s] + '</b></div>'; }).join('') + '</div>' +
+        '<div class="card"><h3>Viagens de hoje</h3>' + (Object.keys(ve).length ? Object.keys(ve).map(function (s) { return '<div class="kv"><span>' + esc(TRIP_STATUS[s] || s) + '</span><b>' + ve[s] + '</b></div>'; }).join('') : '<p class="muted small">Ainda nenhuma.</p>') + '</div>' +
+        '<div class="card"><div class="kv"><span>Reclamações abertas</span><b>' + r.reclamacoes_abertas + '</b></div><div class="kv"><span>Cidades activas</span><span>' + esc((r.cidades_activas || []).join(', ')) + '</span></div></div>';
+    }).catch(fail);
+  } else if (ADM.tab === 'parceiros' && ADM.lista) { ADM.lista(body, 'parceiro');
+  } else if (ADM.tab === 'passageiros' && ADM.lista) { ADM.lista(body, 'passageiro');
+  } else if (ADM.tab === 'decisoes' && ADM.registo) { ADM.registo(body);
+  } else if (ADM.tab === 'passageiros') {
+    body.innerHTML = '<input id="aq" placeholder="Procurar nome ou telefone" value="' + esc(ADM.q) + '"><div id="al" style="margin-top:10px"></div>';
+    var draw = function () {
+      ADM.rpc('app_admin_passageiros', { p_q: ADM.q || null, p_limite: 300 }).then(function (l) {
+        $('#al').innerHTML = '<p class="tiny muted">' + l.length + ' passageiro(s)</p>' + l.map(function (x, i) {
+          return '<div class="card adm-row"><div class="row"><div class="grow"><b>' + esc(x.nome || '—') + '</b><div class="small muted">' + esc(x.telefone || '') + ' · desde ' + esc(dt(x.criado)) + '</div></div>' + ADM.pill(x.estado) + '</div>' +
+            '<div class="small muted">' + x.viagens + ' viagem(ns), ' + x.concluidas + ' concluída(s)' + (x.ultima ? ' · última ' + esc(dt(x.ultima)) : '') + (x.conta !== 'activo' ? ' · conta ' + esc(x.conta) : '') + '</div>' +
+            (x.selfie ? '<button class="btn ghost sm" data-sf="' + i + '" style="margin-top:8px">📸 Ver última selfie</button>' : '') + '</div>';
+        }).join('');
+        $$('[data-sf]').forEach(function (b) { b.onclick = function () { ADM.view('selfies-passageiros', l[+b.dataset.sf].selfie); }; });
+      }).catch(fail);
+    };
+    var tm; $('#aq').oninput = function () { ADM.q = this.value.trim(); clearTimeout(tm); tm = setTimeout(draw, 350); }; draw();
+  } else if (ADM.tab === 'parceiros') {
+    body.innerHTML = '<input id="aq" placeholder="Procurar nome, telefone ou matrícula" value="' + esc(ADM.q) + '"><div style="margin-top:8px;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px" id="aSt">' +
+      [['', 'Todos'], ['pendente', 'Pendentes'], ['aprovado', 'Aprovados'], ['suspenso', 'Suspensos'], ['rejeitado', 'Rejeitados']].map(function (s) { return '<button class="chip ' + (ADM.estado === s[0] ? 'on' : '') + '" data-s="' + s[0] + '">' + s[1] + '</button>'; }).join('') + '</div><div id="al" style="margin-top:10px"></div>';
+    var drawP = function () {
+      ADM.rpc('app_admin_parceiros', { p_q: ADM.q || null, p_estado: ADM.estado || null }).then(function (l) {
+        $('#al').innerHTML = '<p class="tiny muted">' + l.length + ' parceiro(s)</p>' + l.map(function (x, i) {
+          var acts = [];
+          if (['pendente', 'suspenso', 'bloqueado'].indexOf(x.estado) >= 0) acts.push(['aprovar', '✅ Aprovar', 'ok']);
+          if (['aprovado', 'bloqueado'].indexOf(x.estado) >= 0) acts.push(['suspender', '⏸ Suspender', 'line']);
+          if (x.estado === 'pendente') acts.push(['rejeitar', '✖ Rejeitar', 'line']);
+          return '<div class="card adm-row"><div class="row"><div class="grow"><b>' + (x.online ? '🟢 ' : '') + esc(x.nome || '—') + '</b><div class="small muted">' + esc(x.telefone || '') + ' · ' + esc((CAT[x.categoria] || {}).nome || x.categoria_nome || '—') + (x.matricula ? ' · <span class="plate">' + esc(x.matricula) + '</span>' : '') + '</div></div>' + ADM.pill(x.estado) + '</div>' +
+            '<div class="small muted">' + esc(x.veiculo || '') + (x.submetido ? ' · submetido ' + esc(dt(x.submetido)) : ' · registo incompleto') + (x.ultima_posicao ? ' · GPS ' + esc(dt(x.ultima_posicao)) : '') + '</div>' +
+            '<details style="margin-top:6px"><summary class="small">Documentos (' + (x.docs || []).length + ')</summary>' + (x.docs || []).map(function (d, j) {
+              var s = DOC_STATUS[d.estado] || [d.estado, ''];
+              return '<div class="doc"><div class="nm">' + esc(DOC_LABEL[d.tipo] || d.tipo) + (d.validade ? '<small>Válido até ' + esc(d.validade) + '</small>' : '') + '</div><span class="pill ' + s[1] + '">' + s[0] + '</span><button class="btn ghost sm" style="width:auto;flex:0 0 auto;margin-left:6px" data-doc="' + i + ':' + j + '">Ver</button></div>';
+            }).join('') + '</details>' +
+            (acts.length ? '<div class="row" style="margin-top:8px">' + acts.map(function (a) { return '<button class="btn sm ' + a[2] + '" data-act="' + i + ':' + a[0] + '">' + a[1] + '</button>'; }).join('') + '</div>' : '') + '</div>';
+        }).join('');
+        $$('[data-doc]').forEach(function (b) { b.onclick = function () { var p = b.dataset.doc.split(':'); ADM.view('documentos-parceiros', l[+p[0]].docs[+p[1]].path); }; });
+        $$('[data-act]').forEach(function (b) {
+          b.onclick = function () {
+            var p = b.dataset.act.split(':'), x = l[+p[0]], ac = p[1], lbl = { aprovar: 'Aprovar', suspender: 'Suspender', rejeitar: 'Rejeitar' }[ac];
+            modal('<h2>' + lbl + ' ' + esc(x.nome || '') + '?</h2><p class="small muted">' + (ac === 'aprovar' ? 'Aprovar também aprova o veículo e os documentos pendentes.' : 'O parceiro deixa de poder ficar online.') + '</p><label>Motivo (obrigatório, mín. 10 caracteres)</label><textarea id="mMot" rows="3"></textarea><div style="height:12px"></div><div class="row"><button class="btn ghost" id="mNo">Voltar</button><button class="btn" id="mOk">' + lbl + '</button></div>', function (m) {
+              $('#mNo', m).onclick = closeModal;
+              $('#mOk', m).onclick = function () {
+                var mot = $('#mMot', m).value.trim(); if (mot.length < 10) return toast('Escreva o motivo (pelo menos 10 caracteres).', true);
+                var bb = this; busy(bb, true);
+                ADM.rpc('app_admin_parceiro_decidir', { p_driver_id: x.id, p_accao: ac, p_motivo: mot }).then(function (r) { closeModal(); toast('Feito: ' + r.de + ' → ' + r.para); drawP(); }).catch(function (e) { busy(bb, false); toast(errMsg(e), true); });
+              };
+            });
+          };
+        });
+      }).catch(fail);
+    };
+    var tm2; $('#aq').oninput = function () { ADM.q = this.value.trim(); clearTimeout(tm2); tm2 = setTimeout(drawP, 350); };
+    $$('#aSt .chip').forEach(function (b) { b.onclick = function () { ADM.estado = b.dataset.s; $$('#aSt .chip').forEach(function (y) { y.classList.toggle('on', y === b); }); drawP(); }; });
+    drawP();
+  } else if (ADM.tab === 'mapa') {
+    body.innerHTML = '<div id="admMap" style="height:62vh;border-radius:18px;overflow:hidden"></div><p class="small muted" id="admMapInfo">A carregar…</p>';
+    MAPV.create($('#admMap'), CFG.center, 13);
+    var tick = function () {
+      if (S.screen !== 'admin' || ADM.tab !== 'mapa' || !ADM.token) return;
+      ADM.rpc('app_admin_online').then(function (l) {
+        Object.keys(MAPV.markers).forEach(function (k) { if (/^o-/.test(k) && !l.some(function (x) { return 'o-' + x.id === k; })) MAPV.marker(k, null); });
+        l.forEach(function (x) { MAPV.marker('o-' + x.id, { lat: x.lat, lon: x.lon }, '<div class="mk-veh" title="' + esc(x.nome) + '">' + (MV_ICONS.top[x.categoria] || MV_ICONS.top.mova_car) + '</div>', { rot: x.rumo || 0 }); });
+        if ($('#admMapInfo')) $('#admMapInfo').innerHTML = l.length ? l.map(function (x) { return (x.em_viagem ? '🚕 ' : '🟢 ') + esc(x.nome) + ' · ' + esc(x.matricula || '') + ' · ' + esc(dt(x.ultima_posicao)); }).join('<br>') : 'Nenhum parceiro online agora.';
+        ADM.mt = setTimeout(tick, 15000);
+      }).catch(fail);
+    };
+    tick();
+  } else if (ADM.tab === 'viagens') {
+    ADM.rpc('app_admin_viagens_hoje').then(function (l) {
+      body.innerHTML = '<p class="tiny muted">' + l.length + ' viagem(ns) hoje</p>' + (l.length ? l.map(function (x, i) {
+        return '<div class="card adm-row"><div class="row"><div class="grow"><b>#' + esc(x.numero) + ' · ' + esc((CAT[x.categoria] || {}).nome || '') + '</b><div class="small muted">' + esc(dt(x.pedida)) + ' · ' + mzn(x.preco) + ' · ' + esc(PAY[x.pagamento] || x.pagamento || '') + '</div></div>' + ADM.pill(x.estado) + '</div>' +
+          '<div class="kv"><span>Passageiro</span><span>' + esc(x.passageiro || '') + ' ' + esc(x.passageiro_tel || '') + '</span></div><div class="kv"><span>Parceiro</span><span>' + esc(x.parceiro || '—') + ' ' + esc(x.matricula || '') + '</span></div>' +
+          '<div class="kv"><span>De</span><span>' + esc(x.partida || '') + '</span></div><div class="kv"><span>Para</span><span>' + esc(x.destino || '') + '</span></div>' +
+          (x.selfie ? '<button class="btn ghost sm" data-sf="' + i + '">📸 Selfie do passageiro</button>' : '') + '</div>';
+      }).join('') : '<div class="card"><p class="muted">Ainda nenhuma viagem hoje.</p></div>');
+      $$('[data-sf]').forEach(function (b) { b.onclick = function () { ADM.view('selfies-passageiros', l[+b.dataset.sf].selfie); }; });
+    }).catch(fail);
+  }
+};
+
+/* ================= MOVAYAKO 1.1.1 — administração: registo de parceiros e passageiros, ficha por pessoa, decisões =================
+ * ADM.lista(body, 'parceiro'|'passageiro')  filtros por estado/categoria/online/documentos/«Rever», ordenação, procura, paginação
+ * SCREENS.adminPessoa                        ficha: avaliações (recebidas/dadas, com comentários), reclamações, SOS, viagens, selfies, decisões
+ * ADM.decidir                                Manter / Suspender (até data) / Banir / Apagar (lógico) / Reactivar — motivo ≥ 10 caracteres, tudo registado
+ * ADM.registo(body)                          registo de decisões (quem / quando / porquê) */
+ADM.f = { parceiro: { estado: '', categoria: '', online: false, docs: false, rever: false, q: '', ordem: 'data' }, passageiro: { estado: '', rever: false, q: '', ordem: 'data' } };
+ADM.ESTADOS = {
+  parceiro: [['', 'Todos'], ['pendente', 'Pendentes'], ['aprovado', 'Aprovados'], ['suspenso', 'Suspensos'], ['rejeitado', 'Rejeitados'], ['banido', 'Banidos'], ['apagado', 'Apagados']],
+  passageiro: [['', 'Todos'], ['activo', 'Activos'], ['suspenso', 'Suspensos'], ['banido', 'Banidos'], ['apagado', 'Apagados']]
+};
+ADM.ORDENS = [['data', 'desc', 'Mais recentes'], ['data', 'asc', 'Mais antigos'], ['nome', 'asc', 'Nome (A–Z)'], ['avaliacao', 'desc', 'Melhor avaliação'], ['avaliacao', 'asc', 'Pior avaliação'], ['viagens', 'desc', 'Mais viagens']];
+ADM.ACCOES = { manter: 'Manter', suspender: 'Suspender', banir: 'Banir', apagar: 'Apagar', reactivar: 'Reactivar', fim_suspensao: 'Fim da suspensão' };
+ADM.estadoPill = function (x) {
+  var s = x.conta || x.estado, cls = { pendente: 'y', aprovado: 'ok', activo: 'ok', rejeitado: 'red', suspenso: 'red', bloqueado: 'red', banido: 'red', apagado: 'red' }[s] || '';
+  var nome = { banido: 'banido', apagado: 'apagado', bloqueado: 'bloqueado' }[s] || s;
+  return '<span class="pill ' + cls + '">' + esc(nome) + (x.suspenso_ate && s === 'suspenso' ? ' até ' + esc(dt(x.suspenso_ate)) : '') + '</span>';
+};
+ADM.estrelas = function (m, n) { return n ? '★ ' + Number(m).toFixed(1).replace('.', ',') + ' <span class="muted">(' + n + ')</span>' : '<span class="muted">sem avaliações</span>'; };
+
+ADM.lista = function (body, tipo) {
+  var f = ADM.f[tipo], isP = tipo === 'parceiro', more = 0, PAGE = 60, itens = [];
+  var chip = function (attr, val, lbl, on) { return '<button class="chip ' + (on ? 'on' : '') + '" ' + attr + '="' + esc(val) + '">' + lbl + '</button>'; };
+  body.innerHTML = '<input id="aq" type="search" placeholder="' + (isP ? 'Procurar nome, telefone ou matrícula' : 'Procurar nome ou telefone') + '" value="' + esc(f.q) + '">' +
+    '<div class="chips adm-f" id="aSt" style="margin-top:8px"></div>' +
+    '<div class="chips adm-f" id="aFx" style="margin-top:6px">' +
+      (isP ? chip('data-cat', '', 'Todas', !f.categoria) + ['mova_car', 'mova_moto', 'mova_txopela'].map(function (c) { return chip('data-cat', c, esc((CAT[c] || {}).nome || c), f.categoria === c); }).join('') +
+             chip('data-tg', 'online', '🟢 Online agora', f.online) + chip('data-tg', 'docs', '📄 Documentos a expirar', f.docs) : '') +
+      chip('data-tg', 'rever', '⚠️ Rever', f.rever) + '</div>' +
+    '<div class="row" style="margin-top:8px;align-items:center"><span class="small muted" style="flex:0 0 auto">Ordenar</span><select id="aOrd" style="padding:9px 12px">' +
+      ADM.ORDENS.map(function (o, i) { return '<option value="' + i + '"' + (f.ordem === o[0] && (f.dir || (o[0] === 'nome' ? 'asc' : 'desc')) === o[1] ? ' selected' : '') + '>' + o[2] + '</option>'; }).join('') + '</select></div>' +
+    '<div id="al" style="margin-top:10px"><div class="center" style="padding:20px"><div class="spinner dk"></div></div></div>';
+  var row = function (x, i) {
+    var sub = [esc(x.telefone || '')];
+    if (isP) { sub.push(esc((CAT[x.categoria] || {}).nome || x.categoria_nome || '—')); if (x.matricula) sub.push('<span class="plate">' + esc(x.matricula) + '</span>'); }
+    else sub.push('desde ' + esc(dt(x.criado)));
+    var linha = [ADM.estrelas(x.avaliacao, x.avaliacoes), x.viagens + ' viagem(ns)' + (isP ? '' : ' (' + (x.concluidas || 0) + ' concluída(s))')];
+    if (x.reclamacoes) linha.push('<span style="color:var(--red-ink)">' + x.reclamacoes + ' reclamação(ões)' + (x.graves ? ', ' + x.graves + ' grave(s)' : '') + '</span>');
+    if (!isP && x.sos) linha.push('<span style="color:var(--red-ink)">' + x.sos + ' SOS</span>');
+    if (isP && x.docs_a_expirar) linha.push('<span style="color:var(--warn-ink)">📄 ' + x.docs_a_expirar + ' a expirar</span>');
+    if (!isP && x.selfie) linha.push('📸 ' + esc(dt(x.selfie.em)));
+    return '<button class="card adm-row adm-item" data-i="' + i + '" style="display:block;width:100%;text-align:left">' +
+      '<div class="row"><div class="grow" style="min-width:0"><b>' + (isP && x.online ? '🟢 ' : '') + esc(x.nome || '—') + '</b><div class="small muted">' + sub.join(' · ') + '</div></div>' +
+      '<span style="flex:0 0 auto;display:flex;flex-direction:column;align-items:flex-end;gap:4px">' + ADM.estadoPill(x) + (x.rever ? '<span class="pill y">⚠️ Rever</span>' : '') + '</span></div>' +
+      '<div class="small" style="margin-top:6px">' + linha.join(' · ') + '</div></button>';
+  };
+  var draw = function (append) {
+    var args = { estado: f.estado, categoria: f.categoria, online: f.online, docs: f.docs, rever: f.rever, q: f.q, ordem: f.ordem, dir: f.dir, limite: PAGE, offset: append ? more : 0 };
+    ADM.rpc(isP ? 'app_admin_parceiros_v2' : 'app_admin_passageiros_v2', { p_filtros: args }).then(function (r) {
+      if (!$('#al')) return;
+      var c = r.contagens || {}, ce = c.estado || {};
+      var cnt = function (k) { if (!k) return c.todos; if (k === 'banido' || k === 'apagado') return ce[k] || 0; return ce[k] || 0; };
+      $('#aSt').innerHTML = ADM.ESTADOS[tipo].map(function (s) { return chip('data-s', s[0], esc(s[1]) + ' <small>' + (cnt(s[0]) || 0) + '</small>', f.estado === s[0]); }).join('');
+      $$('#aSt .chip').forEach(function (b) { b.onclick = function () { f.estado = b.dataset.s; draw(); }; });
+      var tg = { online: c.online, docs: c.docs, rever: c.rever };
+      $$('#aFx [data-tg]').forEach(function (b) { var n = tg[b.dataset.tg]; var base = b.textContent.replace(/\s*\d+$/, ''); b.innerHTML = esc(base) + (n != null ? ' <small>' + n + '</small>' : ''); });
+      itens = append ? itens.concat(r.itens) : r.itens; more = itens.length;
+      $('#al').innerHTML = '<p class="tiny muted">' + r.total + (isP ? ' parceiro(s)' : ' passageiro(s)') + (r.total > itens.length ? ' · a mostrar ' + itens.length : '') + '</p>' +
+        (itens.length ? itens.map(row).join('') : '<div class="card"><p class="muted">Nada encontrado com estes filtros.</p></div>') +
+        (r.total > itens.length ? '<button class="btn ghost" id="aMore">Mostrar mais</button>' : '');
+      $$('#al .adm-item').forEach(function (b) { b.onclick = function () { var x = itens[+b.dataset.i]; go('adminPessoa', { tipo: tipo, id: x.id }); }; });
+      if ($('#aMore')) $('#aMore').onclick = function () { busy(this, true); draw(true); };
+    }).catch(function (e) { if ($('#al')) $('#al').innerHTML = '<div class="card"><p class="muted">' + esc(errMsg(e)) + '</p></div>'; });
+  };
+  var tm; $('#aq').oninput = function () { f.q = this.value.trim(); clearTimeout(tm); tm = setTimeout(draw, 350); };
+  $$('#aFx [data-cat]').forEach(function (b) { b.onclick = function () { f.categoria = b.dataset.cat; $$('#aFx [data-cat]').forEach(function (y) { y.classList.toggle('on', y === b); }); draw(); }; });
+  $$('#aFx [data-tg]').forEach(function (b) { b.onclick = function () { f[b.dataset.tg] = !f[b.dataset.tg]; b.classList.toggle('on', f[b.dataset.tg]); draw(); }; });
+  $('#aOrd').onchange = function () { var o = ADM.ORDENS[+this.value]; f.ordem = o[0]; f.dir = o[1]; draw(); };
+  draw();
+};
+
+ADM.registo = function (body) {
+  ADM.rpc('app_admin_decisoes', { p_limite: 200 }).then(function (l) {
+    body.innerHTML = '<p class="tiny muted">Todas as decisões sobre contas (quem, quando, porquê). Não se podem apagar.</p>' + (l.length ? l.map(function (k) {
+      return '<div class="card adm-row"><div class="row"><div class="grow"><b>' + esc(ADM.ACCOES[k.accao] || k.accao) + ' · ' + esc(k.pessoa || '—') + '</b><div class="small muted">' + esc(k.papel) + ' · ' + esc(dt(k.em)) + ' · por ' + esc(k.por) + '</div></div>' +
+        '<span class="pill" style="flex:0 0 auto">' + esc(k.antes || '') + ' → ' + esc(k.depois || '') + '</span></div>' +
+        (k.ate ? '<div class="small">Até ' + esc(dt(k.ate)) + '</div>' : '') + '<div class="small" style="margin-top:4px">«' + esc(k.motivo) + '»</div></div>';
+    }).join('') : '<div class="card"><p class="muted">Ainda nenhuma decisão.</p></div>');
+  }).catch(function (e) { body.innerHTML = '<div class="card"><p class="muted">' + esc(errMsg(e)) + '</p></div>'; });
+};
+
+SCREENS.adminPessoa = function (o) {
+  o = o || ADM.pessoa || {}; ADM.pessoa = o;
+  if (!ADM.token) return go('admin');
+  var voltar = function () { ADM.tab = o.tipo === 'parceiro' ? 'parceiros' : 'passageiros'; go('admin'); };
+  var pg = page(o.tipo === 'parceiro' ? 'Parceiro' : 'Passageiro', voltar, '<div class="center" style="padding:40px"><div class="spinner dk"></div></div>');
+  ADM.rpc('app_admin_pessoa', { p_tipo: o.tipo, p_id: o.id, p_ver_ocultos: !!o.ocultos }).then(function (x) {
+    if (S.screen !== 'adminPessoa') return;
+    var isP = o.tipo === 'parceiro', ban = x.conta === 'banido' || x.conta === 'apagado';
+    var sec = function (t, n, html, open) { return '<details class="card adm-row"' + (open ? ' open' : '') + '><summary><b>' + t + '</b> <span class="muted">(' + n + ')</span></summary><div style="margin-top:8px">' + (n ? html : '<p class="small muted">Nada.</p>') + '</div></details>'; };
+    var star = function (n) { return '<span style="color:var(--warn-ink)" aria-label="' + n + ' de 5">' + '★★★★★'.slice(0, n) + '☆☆☆☆☆'.slice(n) + '</span>'; };
+    var restr = (x.restricoes || []).map(function (r) { return '<div class="pill red" style="white-space:normal;margin:4px 0">' + esc(r.estado) + (r.papel !== 'conta' ? ' (' + esc(r.papel) + ')' : '') + (r.ate ? ' até ' + esc(dt(r.ate)) : '') + ' — ' + esc(r.motivo) + '</div>'; }).join('');
+    var h = '<div class="card"><div class="row"><div class="grow" style="min-width:0"><h2 style="margin:0">' + esc(x.nome || '—') + '</h2><div class="small muted">' + esc(x.telefone || '') +
+        (isP ? ' · ' + esc((CAT[x.categoria] || {}).nome || x.categoria_nome || '') + (x.matricula ? ' · <span class="plate">' + esc(x.matricula) + '</span>' : '') : '') + '</div>' +
+        '<div class="small muted">Registo ' + esc(dt(x.criado)) + (x.ultima_posicao ? ' · GPS ' + esc(dt(x.ultima_posicao)) : '') + '</div></div>' +
+        '<span style="flex:0 0 auto;display:flex;flex-direction:column;align-items:flex-end;gap:4px">' + ADM.estadoPill(x) + (x.rever ? '<span class="pill y">⚠️ Rever</span>' : '') + '</span></div>' + restr +
+      '<div class="earn adm-k" style="margin-top:10px"><div><b>' + (x.avaliacoes ? Number(x.avaliacao).toFixed(1).replace('.', ',') : '—') + '</b><span>' + x.avaliacoes + ' avaliação(ões)</span></div><div><b>' + x.viagens + '</b><span>viagens' + (isP ? ' concluídas' : '') + '</span></div><div><b>' + (x.reclamacoes || 0) + '</b><span>reclamações (' + (x.graves || 0) + ' graves)</span></div></div>' +
+      (x.rever ? '<p class="small" style="color:var(--warn-ink)">⚠️ Para rever: ' + (x.avaliacoes >= 5 && x.avaliacao < 3.5 ? 'avaliação abaixo de 3,5' : '') + (x.graves >= 2 ? (x.avaliacoes >= 5 && x.avaliacao < 3.5 ? ' e ' : '') + x.graves + ' reclamações graves' : '') + '. «Manter» tira o aviso até haver novas avaliações ou reclamações.</p>' : '') +
+      (x.telefone && x.conta !== 'apagado' ? '<button class="btn ghost sm" id="pTel">📞 Ligar</button>' : '') +
+      (x.conta === 'apagado' && !x.dados_ocultos ? '<button class="btn ghost sm" id="pOcul" style="margin-top:6px">Ver dados escondidos (fica registado)</button>' : '') +
+      (x.dados_ocultos ? '<div class="pill warn" style="margin-top:8px">Dados escondidos: ' + esc(x.dados_ocultos.full_name || '') + ' · ' + esc(x.dados_ocultos.phone || '') + (x.dados_ocultos.national_id_number ? ' · BI ' + esc(x.dados_ocultos.national_id_number) : '') + '</div>' : '') +
+      (x.tambem_parceiro || x.tambem_passageiro ? '<button class="btn line sm" id="pOutro" style="margin-top:6px">Também é ' + (x.tambem_parceiro ? 'parceiro' : 'passageiro') + ' → ver</button>' : '') +
+      '</div>';
+    // decisões
+    var acts = [];
+    if (isP && ['pendente', 'suspenso', 'bloqueado'].indexOf(x.estado) >= 0 && !ban && !(x.restricoes || []).length) acts.push(['aprovar', '✅ Aprovar', 'ok']);
+    if (isP && x.estado === 'pendente' && !ban) acts.push(['rejeitar', '✖ Rejeitar', 'line']);
+    acts.push(['manter', '👍 Manter', 'ghost']);
+    if (!ban && !(x.restricoes || []).length && (!isP || x.estado === 'aprovado')) acts.push(['suspender', '⏸ Suspender', 'line']);
+    if (x.conta !== 'banido' && x.conta !== 'apagado') acts.push(['banir', '⛔ Banir', 'line']);
+    if (x.conta !== 'apagado') acts.push(['apagar', '🗑 Apagar', 'line']);
+    if ((x.restricoes || []).length || (!isP && x.estado !== 'activo') || (isP && (x.estado === 'suspenso' || x.estado === 'bloqueado'))) acts.push(['reactivar', '↩️ Reactivar', 'ok']);
+    h += '<div class="card"><h3 style="margin-top:0">Decisão</h3><div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px">' + acts.map(function (a) { return '<button class="btn sm ' + a[2] + '" data-dec="' + a[0] + '">' + a[1] + '</button>'; }).join('') + '</div>' +
+      '<p class="tiny muted" style="margin-bottom:0">Apagar esconde o nome e os dados pessoais e bloqueia a conta; viagens, pagamentos, reclamações e avaliações ficam guardados por segurança e por lei. Tudo se pode reactivar.</p></div>';
+    if (isP) h += sec('Documentos', (x.docs || []).length, (x.docs || []).map(function (d, j) {
+      var s = DOC_STATUS[d.estado] || [d.estado, ''];
+      return '<div class="doc"><div class="nm">' + esc(DOC_LABEL[d.tipo] || d.tipo) + (d.validade ? '<small>Válido até ' + esc(d.validade) + '</small>' : '') + '</div><span class="pill ' + s[1] + '">' + s[0] + '</span><button class="btn ghost sm" style="width:auto;flex:0 0 auto;margin-left:6px" data-doc="' + j + '">Ver</button></div>';
+    }).join(''), x.estado === 'pendente');
+    var av = x.avaliacoes_recebidas || [];
+    h += sec('Avaliações recebidas ' + (isP ? '(de passageiros)' : '(de parceiros)'), av.length, av.map(function (r) {
+      return '<div class="kv" style="align-items:flex-start"><span>' + star(r.nota) + '<br><small class="muted">' + esc(dt(r.em)) + (r.viagem ? ' · #' + esc(r.viagem) : '') + '</small></span><span>' + (r.comentario ? '«' + esc(r.comentario) + '»' : '<span class="muted">sem comentário</span>') + '<br><small class="muted">' + esc(r.por || '') + (r.oculta ? ' · escondida' : '') + '</small></span></div>';
+    }).join(''), true);
+    var ad = x.avaliacoes_dadas || [];
+    h += sec('Avaliações que deu', ad.length, ad.map(function (r) { return '<div class="kv" style="align-items:flex-start"><span>' + star(r.nota) + '<br><small class="muted">' + esc(dt(r.em)) + '</small></span><span>' + (r.comentario ? '«' + esc(r.comentario) + '»' : '<span class="muted">sem comentário</span>') + '<br><small class="muted">a ' + esc(r.a || '') + '</small></span></div>'; }).join(''));
+    var rc = x.reclamacoes_contra || [];
+    h += sec('Reclamações contra', rc.length, rc.map(function (c) {
+      return '<div style="padding:8px 0;border-bottom:1px solid var(--line)"><div class="row"><b class="grow">#' + esc(c.numero) + ' · ' + esc(String(c.categoria).replace(/_/g, ' ')) + '</b>' + (c.grave ? '<span class="pill red" style="flex:0 0 auto">grave</span>' : '') + '<span class="pill" style="flex:0 0 auto">' + esc(c.estado) + '</span></div>' +
+        '<div class="small">' + esc(c.descricao || '') + '</div><div class="tiny muted">' + esc(dt(c.em)) + (c.viagem ? ' · viagem #' + esc(c.viagem) : '') + (c.por ? ' · por ' + esc(c.por) : '') + (c.resolucao ? ' · resolução: ' + esc(c.resolucao) : '') + '</div></div>';
+    }).join(''), rc.length > 0);
+    var rf = x.reclamacoes_feitas || [];
+    h += sec('Reclamações que fez', rf.length, rf.map(function (c) { return '<div class="small" style="padding:6px 0">#' + esc(c.numero) + ' · ' + esc(String(c.categoria).replace(/_/g, ' ')) + ' · ' + esc(c.estado) + ' — ' + esc(c.descricao || '') + ' <span class="muted">' + esc(dt(c.em)) + '</span></div>'; }).join(''));
+    var so = x.sos || [];
+    h += sec('SOS nas viagens', so.length, so.map(function (s) { return '<div class="small" style="padding:6px 0">🆘 ' + esc(dt(s.em)) + ' · viagem #' + esc(s.viagem) + ' · accionado pelo ' + esc(s.por) + ' · ' + esc(s.estado) + (s.mensagem ? ' — ' + esc(s.mensagem) : '') + '</div>'; }).join(''), so.length > 0);
+    var vg = x.viagens_lista || [];
+    h += sec('Viagens (últimas 50)', vg.length, vg.map(function (t) {
+      return '<div style="padding:7px 0;border-bottom:1px solid var(--line)"><div class="row"><b class="grow">#' + esc(t.numero) + ' · ' + mzn(t.preco) + '</b>' + ADM.pill(t.estado) + '</div><div class="small muted">' + esc(dt(t.pedida)) + ' · ' + esc(t.partida || '') + ' → ' + esc(t.destino || '') + (t.outro ? ' · ' + (isP ? 'passageiro ' : 'parceiro ') + esc(t.outro) : '') + '</div></div>';
+    }).join(''));
+    if (!isP) h += sec('Selfies de segurança', (x.selfies || []).length, (x.selfies || []).map(function (s, j) { return '<button class="btn ghost sm" data-sf="' + j + '" style="margin:4px 0">📸 ' + esc(dt(s.em)) + '</button>'; }).join(''));
+    var dc = (x.decisoes || []).concat((x.decisoes_estado || []).map(function (d) { return { accao: 'estado', antes: d.de, depois: d.para, motivo: d.motivo, em: d.em, por: '' }; }));
+    dc.sort(function (a, b) { return (parseTs(b.em) || 0) - (parseTs(a.em) || 0); });
+    h += sec('Histórico de decisões', dc.length, dc.map(function (k) { return '<div class="small" style="padding:6px 0;border-bottom:1px solid var(--line)"><b>' + esc(ADM.ACCOES[k.accao] || (k.accao === 'estado' ? 'Estado' : k.accao)) + '</b> ' + esc(k.antes || '') + ' → ' + esc(k.depois || '') + (k.ate ? ' até ' + esc(dt(k.ate)) : '') + ' · ' + esc(dt(k.em)) + (k.por ? ' · ' + esc(k.por) : '') + '<br>«' + esc(k.motivo || '') + '»</div>'; }).join(''));
+    pg.innerHTML = h;
+    if ($('#pTel')) $('#pTel').onclick = function () { openExternal('tel:' + x.telefone); };
+    if ($('#pOcul')) $('#pOcul').onclick = function () { o.ocultos = true; go('adminPessoa', o); };
+    if ($('#pOutro')) $('#pOutro').onclick = function () { go('adminPessoa', { tipo: x.tambem_parceiro ? 'parceiro' : 'passageiro', id: x.outro_id }); };
+    $$('[data-doc]').forEach(function (b) { b.onclick = function () { ADM.view('documentos-parceiros', x.docs[+b.dataset.doc].path); }; });
+    $$('[data-sf]').forEach(function (b) { b.onclick = function () { ADM.view('selfies-passageiros', x.selfies[+b.dataset.sf].path); }; });
+    $$('[data-dec]').forEach(function (b) { b.onclick = function () { ADM.decidir(o, x, b.dataset.dec); }; });
+  }).catch(function (e) { pg.innerHTML = '<div class="card"><p class="muted">' + esc(errMsg(e)) + '</p></div>'; });
+};
+
+ADM.decidir = function (o, x, ac) {
+  var lbl = { aprovar: 'Aprovar', rejeitar: 'Rejeitar', manter: 'Manter', suspender: 'Suspender', banir: 'Banir', apagar: 'Apagar', reactivar: 'Reactivar' }[ac];
+  var expl = {
+    aprovar: 'Aprovar também aprova o veículo e os documentos pendentes.',
+    rejeitar: 'O registo fica rejeitado.',
+    manter: 'Fica registado que a conta foi revista e se mantém. Tira o aviso «Rever» até haver novas avaliações ou reclamações.',
+    suspender: o.tipo === 'parceiro' ? 'Não pode ficar online nem receber pedidos até à data. Depois volta sozinho a aprovado.' : 'Não pode pedir viagens até à data. Depois volta sozinho a activo.',
+    banir: 'Conta bloqueada sem prazo: não consegue entrar, nem pedir nem receber viagens. Os dados ficam visíveis para a administração.',
+    apagar: 'Apagamento lógico: conta bloqueada (não entra, não pede nem recebe viagens) e nome/contactos/dados pessoais escondidos. Viagens, pagamentos, reclamações e avaliações ficam guardados por segurança e por lei. Pode reactivar.',
+    reactivar: 'Tira as restrições e repõe a conta (e os dados escondidos, se foi apagada).'
+  }[ac];
+  var pad = function (n) { return (n < 10 ? '0' : '') + n; };
+  var local = function (d) { var m = new Date(d.getTime() + 2 * 3600e3); return m.getUTCFullYear() + '-' + pad(m.getUTCMonth() + 1) + '-' + pad(m.getUTCDate()) + 'T' + pad(m.getUTCHours()) + ':' + pad(m.getUTCMinutes()); };
+  modal('<h2>' + lbl + ' ' + esc(x.nome || '') + '?</h2><p class="small muted">' + expl + '</p>' +
+    (ac === 'suspender' ? '<label>Até quando (hora de Moçambique)</label><div class="chips" id="mDur" style="margin-bottom:8px">' + [[1, '1 dia'], [3, '3 dias'], [7, '7 dias'], [30, '30 dias']].map(function (d) { return '<button class="chip" data-d="' + d[0] + '">' + d[1] + '</button>'; }).join('') + '</div><input id="mAte" type="datetime-local" value="' + local(new Date(Date.now() + 3 * 864e5)) + '">' : '') +
+    '<label>Motivo (obrigatório, mín. 10 caracteres)</label><textarea id="mMot" rows="3"></textarea>' +
+    (ac === 'apagar' || ac === 'banir' ? '<label class="check"><input type="checkbox" id="mCk"> Confirmo ' + (ac === 'apagar' ? 'que quero apagar esta conta' : 'que quero banir esta conta') + '</label>' : '') +
+    '<div style="height:12px"></div><div class="row"><button class="btn ghost" id="mNo">Voltar</button><button class="btn" id="mOk">' + lbl + '</button></div>', function (m) {
+    $('#mNo', m).onclick = closeModal;
+    $$('#mDur .chip', m).forEach(function (b) { b.onclick = function () { $('#mAte', m).value = local(new Date(Date.now() + (+b.dataset.d) * 864e5)); $$('#mDur .chip', m).forEach(function (y) { y.classList.toggle('on', y === b); }); }; });
+    $('#mOk', m).onclick = function () {
+      var mot = $('#mMot', m).value.trim(); if (mot.length < 10) return toast('Escreva o motivo (pelo menos 10 caracteres).', true);
+      if ($('#mCk', m) && !$('#mCk', m).checked) return toast('Marque a confirmação.', true);
+      var ate = null;
+      if (ac === 'suspender') { var v = $('#mAte', m).value; if (!v) return toast('Indique até quando.', true); ate = v + ':00+02:00'; if (new Date(ate).getTime() < Date.now() + 15 * 60e3) return toast('A data tem de ser no futuro.', true); }
+      var bb = this; busy(bb, true);
+      var p = (ac === 'aprovar' || ac === 'rejeitar')
+        ? ADM.rpc('app_admin_parceiro_decidir', { p_driver_id: o.id, p_accao: ac, p_motivo: mot }).then(function (r) { return 'Feito: ' + r.de + ' → ' + r.para; })
+        : ADM.rpc('app_admin_conta_decidir', { p_tipo: o.tipo, p_id: o.id, p_accao: ac, p_motivo: mot, p_ate: ate }).then(function (r) { return 'Feito: ' + (ADM.ACCOES[ac] || ac) + ' (' + r.antes + ' → ' + r.depois + ')' + (r.nota ? ' · ' + r.nota : ''); });
+      p.then(function (msg) { closeModal(); toast(msg); o.ocultos = false; go('adminPessoa', o); }).catch(function (e) { busy(bb, false); toast(errMsg(e), true); });
+    };
+  });
+};
+
+/* aviso à própria pessoa: conta suspensa / bloqueada (a app pergunta ao abrir e ao voltar ao primeiro plano) */
+var CONTA = {
+  t: 0,
+  check: function () {
+    if (!API.session || Date.now() - CONTA.t < 60000) return;
+    CONTA.t = Date.now();
+    API.rpcOpt('app_conta_estado', {}, null).then(function (r) {
+      S.contaEstado = r && r.estado ? r : null;
+      if (!S.contaEstado) { var b0 = $('#contaAviso'); if (b0) b0.remove(); return; }
+      if (r.estado === 'banido' || r.estado === 'apagado') {
+        DRV.stop(); API.saveSession(null);
+        page('', null, '<div class="card" style="margin-top:30px"><h2>Conta bloqueada</h2><p class="muted">Esta conta foi bloqueada pela MOVAYAKO e já não pode ser usada.</p><p class="small muted">Se acha que é um engano, contacte a MOVAYAKO.</p><button class="btn ghost" id="cbOk">Voltar ao início</button></div>');
+        $('#cbOk').onclick = function () { go('escolha'); };
+        return;
+      }
+      var txt = '⏸ Conta ' + (r.papel === 'parceiro' ? 'de parceiro' : 'de passageiro') + ' suspensa até ' + dt(r.ate) + (r.papel === 'parceiro' ? ': não pode ficar online.' : ': não pode pedir viagens.');
+      var b = $('#contaAviso'); if (!b) { b = document.createElement('div'); b.id = 'contaAviso'; b.className = 'pill warn'; b.style.cssText = 'position:fixed;left:12px;right:12px;top:calc(env(safe-area-inset-top) + 8px);z-index:60;padding:10px 14px;font-size:13.5px;text-align:center;box-shadow:0 6px 20px rgba(0,0,0,.18)'; document.body.appendChild(b); b.onclick = function () { b.remove(); }; }
+      b.textContent = txt;
+    }).catch(function () {});
+  }
+};
+
+/* ================= MOVAYAKO 1.1.1 — TOQUE ALTO DE PEDIDOS (parceiros) =================
+ * APK Android: enquanto o parceiro está ONLINE corre um serviço nativo (notificação «MOVAYAKO online — à espera de pedidos»)
+ *   que consulta os pedidos de 4 em 4 s com a sessão do parceiro e, num pedido novo, toca ALTO no canal de alarme, vibra e mostra
+ *   o ecrã de pedido por cima do bloqueio (Aceitar / Recusar). A app web só passa a sessão e o estado online ao serviço.
+ * Web / PWA (fallback): toque em loop + vibração com a app aberta; notificação do sistema quando a app está noutro separador.
+ * Ecrã «Toque de pedidos»: permissões, bateria, arranque automático, Testar toque. */
+var RING = {
+  native: !!(NATIVE && NATIVE.ringOffer && NATIVE.driverOnline),
+  svcOn: false, cur: null, audio: null, osc: null, vibT: null, endT: null, pendingAct: null, primed: false,
+  status: function () { if (!RING.native || !NATIVE.ringStatus) return null; try { return JSON.parse(NATIVE.ringStatus() || 'null'); } catch (e) { return null; } },
+  // depois de cada consulta do parceiro: liga/desliga o serviço nativo conforme está online
+  sync: function (r) {
+    var on = !!(r && r.is_online);
+    if (RING.native) {
+      if (on && !RING.svcOn && API.session) {
+        try { NATIVE.driverOnline(true, JSON.stringify(API.session), CFG.supabaseUrl, CFG.supabaseAnonKey); RING.svcOn = true; RING.setupPrompt(); } catch (e) {}
+      } else if (!on && RING.svcOn) RING.offline();
+    }
+    if (RING.pendingAct) { var a = RING.pendingAct; RING.pendingAct = null; RING.act(a); } else RING.take();
+  },
+  offline: function () { if (RING.native) { try { NATIVE.driverOnline(false, '', '', ''); } catch (e) {} } RING.svcOn = false; RING.stop(); },
+  start: function (of) {
+    RING.cur = of.offer_id;
+    if (RING.native) { try { NATIVE.ringOffer(JSON.stringify(of)); return; } catch (e) {} }
+    RING.web(of);
+  },
+  stop: function () {
+    if (!RING.cur) return;
+    var id = RING.cur; RING.cur = null;
+    if (RING.native) { try { NATIVE.ringStop(id); } catch (e) {} }
+    RING.webStop();
+  },
+  /* ---------- toque na web ---------- */
+  prime: function () {   // o navegador só deixa tocar som depois de um toque no ecrã: prepara o áudio no primeiro toque
+    if (RING.primed || RING.native) return; RING.primed = true;
+    try { var C = window.AudioContext || window.webkitAudioContext; if (C) { S.ac = S.ac || new C(); if (S.ac.state === 'suspended') S.ac.resume(); } } catch (e) {}
+    try { var a = RING.audio || (RING.audio = new Audio('toque/pedido.wav')); a.loop = true; a.muted = true; var p = a.play(); if (p && p.then) p.then(function () { a.pause(); a.muted = false; a.currentTime = 0; }).catch(function () { a.muted = false; }); } catch (e) {}
+  },
+  web: function (of, msMax) {
+    RING.webStop();
+    var left = of && of.seconds_left != null ? of.seconds_left * 1000 : 30000, ms = Math.max(3000, Math.min(msMax || 30000, left));
+    var played = false;
+    try {
+      var a = RING.audio || (RING.audio = new Audio('toque/pedido.wav'));
+      a.loop = true; a.volume = 1; a.muted = false; a.currentTime = 0;
+      var p = a.play(); played = true; if (p && p.catch) p.catch(function () { RING.oscStart(); });
+    } catch (e) {}
+    if (!played) RING.oscStart();
+    var vib = function () { try { if (navigator.vibrate) navigator.vibrate([900, 350, 900, 350, 1400]); } catch (e) {} };
+    vib(); RING.vibT = setInterval(vib, 3900);
+    if (document.hidden) RING.webNotify(of);
+    RING.endT = setTimeout(RING.webStop, ms);
+  },
+  oscStart: function () {   // sem ficheiro de som: dois tons alternados, gerados
+    try {
+      var C = window.AudioContext || window.webkitAudioContext; if (!C) return;
+      var c = S.ac || (S.ac = new C()); if (c.state === 'suspended') c.resume();
+      var g = c.createGain(); g.gain.value = 0; g.connect(c.destination);
+      var o = c.createOscillator(); o.type = 'square'; o.connect(g); o.start();
+      var t0 = c.currentTime;
+      for (var k = 0; k < 22; k++) {
+        var b = t0 + k * 1.4;
+        [[0, .45], [.6, 1.05]].forEach(function (s) { g.gain.setValueAtTime(.55, b + s[0]); g.gain.setValueAtTime(0, b + s[1]); });
+        for (var j = 0; j < 34; j++) o.frequency.setValueAtTime(j % 2 ? 1320 : 960, b + j / 24);
+      }
+      RING.osc = { o: o, g: g };
+    } catch (e) {}
+  },
+  webStop: function () {
+    clearTimeout(RING.endT); clearInterval(RING.vibT); RING.vibT = null;
+    try { if (RING.audio) { RING.audio.pause(); RING.audio.currentTime = 0; } } catch (e) {}
+    try { if (RING.osc) { RING.osc.o.stop(); RING.osc.g.disconnect(); RING.osc = null; } } catch (e) {}
+    try { if (navigator.vibrate) navigator.vibrate(0); } catch (e) {}
+  },
+  webNotify: function (of) {
+    try {
+      if (!('Notification' in window) || Notification.permission !== 'granted') return;
+      var t = (of && of.trip) || {}, title = '🔔 Novo pedido' + (CAT[t.category_code] ? ' · ' + CAT[t.category_code].nome : '') + (t.total_estimated != null ? ' · ' + mzn(t.total_estimated) : '');
+      var opt = { body: 'Recolha: ' + (t.origin_address || '—') + ' → ' + (t.destination_address || '—'), tag: 'pedido', renotify: true, requireInteraction: true, vibrate: [900, 350, 900, 350, 1400], icon: 'icons/icon-192.png' };
+      if (navigator.serviceWorker && navigator.serviceWorker.ready) navigator.serviceWorker.ready.then(function (r) { r.showNotification(title, opt); }).catch(function () { new Notification(title, opt); });
+      else new Notification(title, opt);
+    } catch (e) {}
+  },
+  /* ---------- acções vindas do ecrã de pedido nativo (Aceitar / abrir) ---------- */
+  take: function () {
+    if (!RING.native || !NATIVE.takeAction) return;
+    var s = ''; try { s = NATIVE.takeAction(); } catch (e) {}
+    if (!s) return;
+    var a = null; try { a = JSON.parse(s); } catch (e) {}
+    if (a) RING.act(a);
+  },
+  act: function (a) {
+    if (!S.profile || !S.profile.driver || S.role !== 'motorista' || S.screen === 'loading') { RING.pendingAct = a; return; }
+    RING.cur = null; S.offerShown = null; var o = $('#offer'); if (o) o.remove();
+    if (a.action === 'aceitar') {
+      var r = String(a.result || '');
+      if (r === 'aceite') toast('Viagem aceite! Vá buscar o passageiro.');
+      else if (r === 'expirada') toast('O pedido expirou.', true);
+      else if (/^erro/.test(r)) toast('Não foi possível aceitar: ' + r.replace(/^erro:?/, '').slice(0, 80), true);
+      else toast('O pedido já não está disponível.', true);
+    } else if (a.action === 'aceitar_enviado') toast('A aceitar o pedido…');
+    if (S.screen !== 'parceiro') { S.tab = 'inicio'; go('parceiro'); }
+    setTimeout(function () { DRV.poll(); }, a.action === 'aceitar_enviado' ? 1500 : 0);
+  },
+  /* sessão: a app passa-a ao serviço; o serviço pode renová-la com a app em segundo plano — a app adopta a mais recente */
+  adopt: function () {
+    if (!RING.native || !NATIVE.nativeSession || !API.session) return false;
+    try {
+      var n = JSON.parse(NATIVE.nativeSession() || 'null');
+      if (n && n.access_token && (n.expires_at || 0) > (API.session.expires_at || 0) && n.user && API.session.user && n.user.id === API.session.user.id) {
+        API.session = n; LS.set('session', n); return true;
+      }
+    } catch (e) {}
+    return false;
+  },
+  setupPrompt: function () {   // ao ficar online: se faltar alguma permissão importante, convida a configurar (1 vez por dia)
+    var st = RING.status(); if (!st) return;
+    var falta = !st.notificacoes || !st.bateria_livre || st.ecra_inteiro === false;
+    var hoje = new Date().toISOString().slice(0, 10);
+    if (!falta || LS.get('toquePrompt', '') === hoje) return;
+    LS.set('toquePrompt', hoje);
+    setTimeout(function () {
+      if ($('#offer') || $('#modal')) return;
+      modal('<h2>🔔 Não perca pedidos</h2><p class="muted small">Para o telefone tocar alto mesmo com a app fechada ou o ecrã desligado, falta autorizar: ' +
+        [!st.notificacoes ? 'notificações' : '', st.ecra_inteiro === false ? 'ecrã inteiro' : '', !st.bateria_livre ? 'bateria sem restrições' : ''].filter(Boolean).join(', ') + '.</p>' +
+        '<div class="row"><button class="btn ghost" id="mNo">Depois</button><button class="btn" id="mOk">Configurar</button></div>', function (m) {
+        $('#mNo', m).onclick = closeModal; $('#mOk', m).onclick = function () { closeModal(); S.prevScreen = S.screen; go('toque'); };
+      });
+    }, 1200);
+  }
+};
+document.addEventListener('click', RING.prime, true);
+document.addEventListener('touchend', RING.prime, true);
+
+// a sessão (login, renovação, saída) vai também para o serviço nativo
+(function () {
+  var save = API.saveSession, refresh = API.refresh;
+  API.saveSession = function (s) {
+    save(s);
+    if (RING.native && NATIVE.pushSession) { try { NATIVE.pushSession(API.session ? JSON.stringify(API.session) : ''); } catch (e) {} }
+  };
+  API.refresh = function () {
+    if (RING.adopt() && API.session.expires_at - 60 > Date.now() / 1000) return Promise.resolve(API.session);
+    return refresh.apply(API, arguments);
+  };
+  RING.adopt();
+})();
+
+window.__mvNativeOffer = function () { RING.take(); };
+window.__mvPerm = function () { if (S.screen === 'toque') go('toque'); };
+
+SCREENS.toque = function () {
+  var back = function () { var p = S.prevScreen; S.prevScreen = null; if (p && p !== 'toque' && SCREENS[p]) go(p); else if (API.session && S.role) boot(); else go('escolha'); };
+  var st = RING.status(), ok = function (b) { return b ? '<span class="pill ok" style="flex:0 0 auto">✓ Feito</span>' : '<span class="pill y" style="flex:0 0 auto">Falta</span>'; };
+  var html = '<div class="card"><h2 style="margin-top:0">🔔 Toque de pedidos</h2><p class="small muted">Quando um passageiro lhe envia um pedido, o telefone toca <b>alto</b> (como um despertador), vibra e acende o ecrã com <b>Aceitar</b> / <b>Recusar</b> — mesmo com a app fechada, o ecrã desligado ou o telefone em silêncio. Toca até responder, o pedido expirar ou 30 segundos.</p>' +
+    '<button class="btn ok" id="tTest" style="margin-top:6px">🔔 Testar toque</button></div>';
+  if (st) {
+    var mk = String(st.fabricante || '').toLowerCase();
+    var row = function (id, titulo, txt, feito, botao) { return '<div class="kv tq"><span><b>' + titulo + '</b><br><small class="muted">' + txt + '</small></span>' + (feito === null ? '<i></i>' : ok(feito)) + '</div>' + (feito === true ? '' : '<button class="btn ghost sm" data-set="' + id + '" style="margin:6px 0 10px">' + botao + '</button>'); };
+    html += '<div class="card"><h3 style="margin-top:0">Configurar este telefone (1 vez)</h3>' +
+      row('notif', '1. Notificações', 'Sem isto o pedido não aparece com o telefone bloqueado.', !!st.notificacoes, 'Permitir notificações') +
+      (st.canal_baixo ? row('canal', '1b. Notificação «Pedidos de viagem»', 'Está com importância baixa: ponha «Urgente» / «Mostrar no ecrã».', false, 'Abrir definições do canal') : '') +
+      (st.sdk >= 34 ? row('ecra', '2. Ecrã inteiro', 'Deixa o pedido aparecer por cima do ecrã bloqueado.', !!st.ecra_inteiro, 'Permitir ecrã inteiro') : '') +
+      row('bateria', (st.sdk >= 34 ? '3' : '2') + '. Bateria sem restrições', 'Sem isto o Android pode desligar a MOVAYAKO com o ecrã apagado.', !!st.bateria_livre, 'Desligar optimização da bateria') +
+      row('localizacao', (st.sdk >= 34 ? '4' : '3') + '. Localização', 'Para receber pedidos perto de si com a app em segundo plano.', !!st.localizacao, 'Permitir localização') +
+      (/xiaomi|redmi|poco|tecno|infinix|itel|transsion|oppo|realme|vivo|huawei|honor|samsung/.test(mk) ? row('arranque', 'Arranque automático (' + esc(st.fabricante) + ')',
+        (/xiaomi|redmi|poco/.test(mk) ? 'Xiaomi: «Arranque automático» → ligar MOVAYAKO. Em Bateria → «Sem restrições». Nas apps recentes, prima a MOVAYAKO e toque no cadeado 🔒.' :
+         /tecno|infinix|itel|transsion/.test(mk) ? 'Tecno/Infinix/itel: Phone Master → Gestão de arranque automático → ligar MOVAYAKO. Nas apps recentes, bloqueie a MOVAYAKO (cadeado 🔒).' :
+         'Permita que a MOVAYAKO arranque e funcione em segundo plano. Nas apps recentes, bloqueie-a (cadeado 🔒) se o telefone tiver essa opção.'), null, 'Abrir definições de arranque') : '') +
+      (st.nao_incomodar ? '<p class="pill warn" style="margin-top:8px">«Não incomodar» está ligado: confirme que deixa passar alarmes.</p>' : '') +
+      '<p class="tiny muted">Volume: durante o toque a app põe o volume de ALARME no máximo e repõe-o no fim (agora ' + st.vol_alarme + '/' + st.vol_alarme_max + ').</p></div>' +
+      '<div class="card"><div class="kv"><span>Serviço online</span><span>' + (st.servico ? '🟢 activo' + (st.ultima_consulta_s >= 0 ? ' · última consulta há ' + st.ultima_consulta_s + ' s' : '') : '⚪ desligado (liga quando fica ONLINE)') + '</span></div>' +
+      '<p class="tiny muted" style="margin-bottom:0">Telefone: ' + esc(st.fabricante + ' ' + st.modelo) + ' · Android API ' + st.sdk + (st.erro ? ' · ' + esc(st.erro) : '') + '</p></div>';
+  } else {
+    var np = 'Notification' in window ? Notification.permission : 'indisponível';
+    html += '<div class="card"><h3 style="margin-top:0">Nesta versão (web)</h3><p class="small muted">No navegador / iPhone o toque só funciona com a MOVAYAKO <b>aberta</b> e o ecrã ligado. Para tocar com a app fechada e o ecrã desligado, use a app Android (APK).</p>' +
+      ('Notification' in window ? '<div class="kv"><span>Notificações do navegador</span><span>' + (np === 'granted' ? '<span class="pill ok">✓ Permitidas</span>' : '<span class="pill y">' + esc(np === 'denied' ? 'Bloqueadas' : 'Por permitir') + '</span>') + '</span></div>' + (np === 'default' ? '<button class="btn ghost sm" id="tNotif" style="margin-top:6px">Permitir notificações</button>' : '') : '') + '</div>';
+  }
+  page('Toque de pedidos', back, html);
+  $('#tTest').onclick = function () {
+    if (RING.native && NATIVE.ringTest) { try { NATIVE.ringTest(); toast('A tocar durante 12 s… Bloqueie o ecrã para ver o pedido por cima.'); return; } catch (e) {} }
+    RING.prime(); RING.web({ offer_id: 'teste', seconds_left: 8 }, 8000); toast('A tocar durante 8 s…');
+  };
+  $$('[data-set]').forEach(function (b) { b.onclick = function () { if (b.dataset.set === 'notif' && NATIVE.requestNotif) NATIVE.requestNotif(); else NATIVE.openSetting(b.dataset.set); }; });
+  if ($('#tNotif')) $('#tNotif').onclick = function () { try { Notification.requestPermission().then(function () { go('toque'); }); } catch (e) {} };
+};
+
 /* ---------------- arranque ---------------- */
 window.addEventListener('error', function (e) { console.error('Erro', e.message); });
-window.__MOVAYAKO = { S: S, API: API, go: go, SAFE: SAFE, TRIPWATCH: TRIPWATCH, sosModal: sosModal, CFG: function () { return CFG; }, version: VERSION, MAPV: MAPV, FLEET: FLEET, CITY: CITY, GEO: GEO, DRV: DRV, MISSING: MISSING };
+UPD.init(); RCFG.load(); LUG.load(); CITY.load();
+window.__MOVAYAKO = { ADM: ADM, LUG: LUG, SELFIE: SELFIE, UPD: UPD, S: S, API: API, go: go, SAFE: SAFE, TRIPWATCH: TRIPWATCH, sosModal: sosModal, CFG: function () { return CFG; }, version: VERSION, MAPV: MAPV, FLEET: FLEET, CITY: CITY, GEO: GEO, DRV: DRV, MISSING: MISSING, RING: RING, CONTA: CONTA };
 if (!CFG.supabaseUrl || !CFG.supabaseAnonKey) { go('escolha'); setTimeout(function () { toast('Servidor por configurar. Mantenha o dedo 2 s sobre o logótipo.', true); }, 400); }
 else if (S.role && API.session) boot();
 else if (S.role) go('auth');

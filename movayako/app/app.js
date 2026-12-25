@@ -5,7 +5,7 @@
  * Moradas: lista local de lugares (OpenStreetMap, ODbL) + Photon com atraso e cache.
  * Percurso: OpenRouteService se houver chave; senão linha recta × 1,3 (estimativa). */
 'use strict';
-var VERSION = '1.1.1';
+var VERSION = '1.1.3';
 var $ = function (s, r) { return (r || document).querySelector(s); };
 var $$ = function (s, r) { return Array.prototype.slice.call((r || document).querySelectorAll(s)); };
 var esc = function (s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]; }); };
@@ -336,6 +336,7 @@ function reportLocation(force) {
   // privacidade: a posição do parceiro só vai para o servidor quando está online ou em viagem (ou ao ficar online)
   if (!force && !(S.drv && (S.drv.is_online || S.drv.active_trip))) return Promise.resolve();
   var iv = ((S.drv && S.drv.location_interval_s) || 5) * 1000;
+  if (S.drv && S.drv.active_trip) { var rc = LS.get('rcfg', null); iv = Math.min(iv, Math.max(2, (rc && +rc.rastro_gravar_s) || 3) * 1000); }   // 1.1.3: percurso da viagem mais fino (cofre)
   if (!force && Date.now() - S.lastReport < iv) return Promise.resolve();
   S.lastReport = Date.now();
   var args = { p_lon: S.me.lon, p_lat: S.me.lat };
@@ -514,13 +515,14 @@ var MAPV = {
     var c = center || CFG.center, z = zoom || 15;
     if (window.maplibregl && hasWebGL()) {
       MAPV.kind = 'gl';
-      var m = new maplibregl.Map({ container: el, style: THEME.dark() ? CFG.mapStyleDark : CFG.mapStyleLight, center: [c[1], c[0]], zoom: z,
-        attributionControl: false, pitchWithRotate: false, dragRotate: false, touchPitch: false, maxZoom: 18.5, minZoom: 5, fadeDuration: 150 });
+      var m = new maplibregl.Map({ container: el, style: MAPST.style(), center: [c[1], c[0]], zoom: z,
+        attributionControl: false, pitchWithRotate: false, dragRotate: false, touchPitch: false, maxZoom: 18.5, minZoom: 5, fadeDuration: 150, maxPitch: 70 });
       m.addControl(new maplibregl.AttributionControl({ compact: true }), 'bottom-right');
       m.touchZoomRotate.disableRotation();
       MAPV.m = m; MAPV.ready = false;
       m.on('load', function () { setTimeout(function () { var a = el.querySelector('.maplibregl-compact-show'); if (a) a.classList.remove('maplibregl-compact-show'); }, 4000); MAPV.ready = true; var q = MAPV.queue; MAPV.queue = []; q.forEach(function (f) { f(); }); try { LUG.mapLabels(m); } catch (e) { console.warn('rótulos', e); } });
-      m.on('error', function (e) { console.warn('mapa', e && e.error && e.error.message); });
+      m.on('error', function (e) { console.warn('mapa', e && e.error && e.error.message); MAPST.onError(e); });
+      MAPST.attach(m, el);
     } else if (window.L) {
       MAPV.kind = 'leaflet';
       var lm = L.map(el, { zoomControl: false, attributionControl: true }).setView(c, z);
@@ -531,7 +533,7 @@ var MAPV = {
   },
   destroy: function () {
     if (MAPV.m) { try { MAPV.m.remove(); } catch (e) {} }
-    MAPV.m = null; MAPV.markers = {}; MAPV.lines = {}; MAPV.ready = false; MAPV.queue = [];
+    MAPV.m = null; MAPV.markers = {}; MAPV.lines = {}; MAPV.glLines = {}; MAPV.ready = false; MAPV.queue = [];
   },
   center: function () {
     if (!MAPV.m) return null;
@@ -574,6 +576,12 @@ var MAPV = {
         mk.remove = function () { MAPV.m && MAPV.m.removeLayer(this); }; MAPV.markers[key] = mk;
       } else mk.setLatLng(ll);
     }
+    // 1.1.2: veículo com matrícula — só o ícone roda (a etiqueta fica direita)
+    if (opts.rotIn != null && !isNaN(opts.rotIn)) {
+      var re = mk.getElement ? mk.getElement() : mk._icon, ri = re && re.querySelector && re.querySelector('.mk-rot');
+      if (ri) { var tr = 'rotate(' + Math.round(+opts.rotIn) + 'deg)'; if (ri.style.transform !== tr) ri.style.transform = tr; }
+    }
+    if (html && html.indexOf('mk-v ') >= 0) { VEH.hook(); VEH.declutter(); }
     return mk;
   },
   line: function (key, coords, style) {
@@ -582,6 +590,7 @@ var MAPV = {
     if (MAPV.kind === 'gl') {
       if (!MAPV.ready) { MAPV.queue.push(function () { MAPV.line(key, coords, style); }); return; }
       var id = 'ln-' + key, m = MAPV.m;
+      MAPV.glLines = MAPV.glLines || {}; if (coords) MAPV.glLines[key] = [coords, style]; else delete MAPV.glLines[key];
       if (!coords) { if (m.getLayer(id)) m.removeLayer(id); if (m.getLayer(id + '-c')) m.removeLayer(id + '-c'); if (m.getSource(id)) m.removeSource(id); return; }
       var data = { type: 'Feature', geometry: { type: 'LineString', coordinates: coords.map(function (c) { return [c[1], c[0]]; }) } };
       if (m.getSource(id)) { m.getSource(id).setData(data); return; }
@@ -601,6 +610,8 @@ var MAPV = {
 /* ---------------- veículos a mexer (frota próxima) ---------------- */
 var FLEET = {
   v: {}, timer: null, raf: null, around: null,
+  // 1.1.3: intervalo vindo do servidor (frota_intervalo_s, por omissão 4 s; 2–15 s); a animação dura quase o intervalo → movimento contínuo
+  ms: function () { var r = LS.get('rcfg', null), s = r && +r.frota_intervalo_s; return Math.min(15, Math.max(2, s || 4)) * 1000; },
   start: function (getPoint) {
     FLEET.stop(); FLEET.getPoint = getPoint; FLEET.tick();
     var loop = function () { FLEET.anim(); FLEET.raf = requestAnimationFrame(loop); }; FLEET.raf = requestAnimationFrame(loop);
@@ -608,32 +619,39 @@ var FLEET = {
   stop: function () { clearTimeout(FLEET.timer); if (FLEET.raf) cancelAnimationFrame(FLEET.raf); FLEET.raf = null; FLEET.v = {}; },
   tick: function () {
     var p = FLEET.getPoint && FLEET.getPoint();
-    if (!p || !API.session) { FLEET.timer = setTimeout(FLEET.tick, 3000); return; }
-    API.rpcOpt('app_nearby_drivers', { p_lat: p.lat, p_lon: p.lon, p_category: null }, []).then(function (l) {
-      FLEET.update(l || []); FLEET.timer = setTimeout(FLEET.tick, 5000);
+    if (!p || !API.session || document.visibilityState === 'hidden') { FLEET.timer = setTimeout(FLEET.tick, 3000); return; }
+    // 1.1.2: _v2 traz também matrícula (p) e cor (cor); sem ela no servidor usa a antiga
+    API.rpcOpt('app_nearby_drivers_v3', { p_lat: p.lat, p_lon: p.lon, p_category: null }, '__no').then(function (l) {
+      return l === '__no' ? API.rpcOpt('app_nearby_drivers_v2', { p_lat: p.lat, p_lon: p.lon, p_category: null }, '__no') : l;
+    }).then(function (l) {
+      return l === '__no' ? API.rpcOpt('app_nearby_drivers', { p_lat: p.lat, p_lon: p.lon, p_category: null }, []) : l;
+    }).then(function (l) {
+      FLEET.update(l || []); FLEET.timer = setTimeout(FLEET.tick, FLEET.ms());
     }).catch(function () { FLEET.timer = setTimeout(FLEET.tick, 8000); });
   },
   update: function (list) {
     var seen = {}, now = performance.now();
     list.forEach(function (x) {
       seen[x.k] = 1; var p = { lat: +x.lat, lon: +x.lon }, cur = FLEET.v[x.k];
-      if (!cur) FLEET.v[x.k] = { c: x.c, from: p, to: p, pos: p, t0: now, h: x.h != null ? +x.h : Math.random() * 360, d: x.d };
+      if (!cur) FLEET.v[x.k] = { c: x.c, from: p, to: p, pos: p, t0: now, h: x.h != null ? +x.h : Math.random() * 360, d: x.d, p: x.p, cor: x.cor };
       else {
         var h = haversine(cur.pos, p) > 4 ? bearing(cur.pos, p) : (x.h != null ? +x.h : cur.h);
-        cur.from = cur.pos; cur.to = p; cur.t0 = now; cur.h = h; cur.c = x.c; cur.d = x.d;
+        cur.from = cur.pos; cur.to = p; cur.t0 = now; cur.h = h; cur.c = x.c; cur.d = x.d; cur.p = x.p; cur.cor = x.cor;
       }
+      FLEET.v[x.k].raw = x;   // 1.1.3: nome, avaliação, marca/modelo (lista «Mais próximos»)
     });
     Object.keys(FLEET.v).forEach(function (k) { if (!seen[k]) { MAPV.marker('v-' + k, null); delete FLEET.v[k]; } });
     FLEET.list = list;
+    if (typeof NEAR !== 'undefined') NEAR.update();
     if (FLEET.onUpdate) FLEET.onUpdate();
   },
   anim: function () {
     var now = performance.now();
     Object.keys(FLEET.v).forEach(function (k) {
-      var x = FLEET.v[k], t = Math.min(1, (now - x.t0) / 4500), e = t * (2 - t);
+      var x = FLEET.v[k], t = Math.min(1, (now - x.t0) / (FLEET.ms() * 0.95)), e = t;
       x.pos = { lat: x.from.lat + (x.to.lat - x.from.lat) * e, lon: x.from.lon + (x.to.lon - x.from.lon) * e };
       var show = S.vfilter === 'all' || S.vfilter === x.c;
-      MAPV.marker('v-' + k, show ? x.pos : null, '<div class="mk-veh">' + (MV_ICONS.top[x.c] || MV_ICONS.top.mova_car) + '</div>', { rot: x.h });
+      MAPV.marker('v-' + k, show ? x.pos : null, VEH.html(x.c, x.cor, x.p, NEAR.pick && NEAR.pick.k === k ? 'pick' : '', NEAR.badge(k)), { rotIn: x.h });
     });
   },
   // tempo até ao parceiro livre mais próximo de cada categoria (minutos)
@@ -757,7 +775,7 @@ SCREENS.auth = function (o) {
     (otp ? '<div id="otpBox" class="hidden"><label>Código recebido por SMS</label><input id="aO" inputmode="numeric" maxlength="6" placeholder="123456"></div>'
          : '<label>Palavra-passe</label><input id="aW" type="password" autocomplete="' + (mode === 'criar' ? 'new-password' : 'current-password') + '" placeholder="mínimo 6 caracteres">') +
     '<div style="height:18px"></div><button class="btn" id="aGo">' + (otp ? 'Receber código' : (mode === 'criar' ? 'Criar conta' : 'Entrar')) + '</button></div>' +
-    '<p class="small muted center">Ao continuar aceita os termos de utilização MOVAYAKO.<br>Conta de ' + (isD ? 'parceiro' : 'passageiro') + ' · <a href="#" id="aRole">mudar</a></p>');
+    (mode === 'criar' ? PSELF.notice(isD ? 'registo' : 'conta') : '') + '<p class="small muted center">Ao continuar aceita os termos de utilização MOVAYAKO.<br>Conta de ' + (isD ? 'parceiro' : 'passageiro') + ' · <a href="#" id="aRole">mudar</a></p>');
   if ($('#mE')) $('#mE').onclick = function () { go('auth', { mode: 'entrar' }); };
   if ($('#mC')) $('#mC').onclick = function () { go('auth', { mode: 'criar' }); };
   $('#aRole').onclick = function (e) { e.preventDefault(); LS.set('role', null); S.role = null; go('escolha'); };
@@ -842,13 +860,14 @@ SCREENS.passageiro = function () {
     '<div class="vfilter" id="vf">' + [['all', 'Todos'], ['mova_car', 'Carros'], ['mova_moto', 'Motos'], ['mova_txopela', 'Txopelas']].map(function (f) { return '<button class="chip ' + (S.vfilter === f[0] ? 'on' : '') + '" data-f="' + f[0] + '">' + f[1] + '</button>'; }).join('') + '</div>' +
     '<div class="center-pin" id="cpin"><div class="lbl" id="cpinLbl">Partida</div>' + MV_ICONS.pin('#12a150', 'A') + '<div class="shadow"></div></div>' +
     '<div class="fabs" id="fabs"><button class="icon-btn" id="zIn" aria-label="Aproximar">+</button><button class="icon-btn" id="zOut" aria-label="Afastar">−</button><button class="icon-btn" id="fabMe" aria-label="A minha posição">◎</button></div>' +
-    '<div class="route-chip hidden" id="rchip"></div>' +
+    '<div class="route-chip hidden" id="rchip"></div>' + NEAR.btnHtml() +
     '<div class="sheet" id="sheet"><div class="grab"><i></i></div><div class="body" id="sb"></div></div></div>';
   var start = S.pickup || S.me || null;
   MAPV.create($('#map'), start ? [start.lat, start.lon] : CFG.center, 15);
   $('#bMenu').onclick = openDrawer;
   $('#zIn').onclick = function () { MAPV.zoom(1); }; $('#zOut').onclick = function () { MAPV.zoom(-1); };
-  $$('#vf .chip').forEach(function (b) { b.onclick = function () { S.vfilter = b.dataset.f; $$('#vf .chip').forEach(function (x) { x.classList.toggle('on', x === b); }); }; });
+  $$('#vf .chip').forEach(function (b) { b.onclick = function () { S.vfilter = b.dataset.f; $$('#vf .chip').forEach(function (x) { x.classList.toggle('on', x === b); }); NEAR.update(); }; });
+  NEAR.bindBtn();
   FLEET.start(function () { return S.pickup || MAPV.center(); });
   FLEET.onUpdate = function () { if (S.pstate === 'route') renderEtas(); };
   PL.sync();
@@ -998,7 +1017,7 @@ function openSearch(mode) {
 /* ---------------- percurso + categorias + preço antes de pedir ---------------- */
 function showRoute() {
   S.pstate = 'route'; FLEET.onUpdate = renderEtas;
-  $('#cpin').classList.add('hidden'); $('#vf').classList.add('hidden');
+  $('#cpin').classList.add('hidden'); $('#vf').classList.add('hidden'); if ($('#nearBtn')) $('#nearBtn').classList.add('hidden');
   MAPV.marker('a', S.pickup, '<div class="mk-a">A</div>');
   MAPV.marker('b', S.dest, '<div class="mk-b">B</div>');
   MAPV.fit([S.pickup, S.dest], { top: 130, bottom: 490, left: 60, right: 60 });
@@ -1044,17 +1063,19 @@ function renderQuotes() {
     (S.quoteErr ? '<p class="small" style="color:var(--brand);margin-top:10px">' + esc(S.quoteErr) + ' <a href="#" id="qRe">Tentar de novo</a></p>' : '') +
     (S.cat === 'mova_moto' ? '<div class="safe-tip" id="qHelmet">🪖 Moto: o parceiro tem de lhe dar um capacete. Não viaje sem capacete.</div>' : '') +
     (SAFE.night() ? '<div class="safe-tip night" id="qNight">🌙 À noite: confirme a matrícula e o código de recolha e partilhe a viagem.</div>' : '') +
-    SELFIE.tipHtml() +
+    SELFIE.tipHtml() + NEAR.reqHtml() +
     '<div class="row" style="margin-top:12px"><button class="btn line" id="bRqCancel" style="flex:0 0 34%">Cancelar</button><button class="btn" id="bReq" ' + (sel && !sel.error ? '' : 'disabled') + '>Pedir ' + CAT[S.cat].nome + (sel && !sel.error ? ' · ' + mzn(sel.total_fare) : '') + '</button></div>' +
     '<p class="tiny muted center" style="margin:8px 0 0">' + (city ? 'Tarifa de ' + esc(city.nome) + '. ' : '') + (S.pay !== 'dinheiro' ? PAY[S.pay] + ': no fim indica a referência da transacção.' : 'Pague em numerário ao parceiro.') + (S.route.estimated ? ' Distância estimada.' : '') + '</p>';
   sb.innerHTML = html;
   $$('.cat', sb).forEach(function (b) { b.onclick = function () { S.cat = b.dataset.c; LS.set('cat', S.cat); renderQuotes(); }; });
   $$('.chip[data-p]', sb).forEach(function (b) { b.onclick = function () { S.pay = b.dataset.p; LS.set('pay', S.pay); renderQuotes(); }; });
   if ($('#qRe')) $('#qRe').onclick = function (e) { e.preventDefault(); fetchQuotes(); };
+  NEAR.reqBind(renderQuotes);
   $('#bRqCancel').onclick = function () { backToIdle(); };
   $('#bReq').onclick = function () {
     var b = this; busy(b, true);
-    var doReq = function () { var s = S.quotes.filter(function (x) { return x.category_code === S.cat; })[0]; return API.rpc('app_request_trip', { p_quote_id: s.quote_id, p_payment_method: S.pay }); };
+    var doReq = function () { var s = S.quotes.filter(function (x) { return x.category_code === S.cat; })[0]; var pk = NEAR.pick && NEAR.pick.c === S.cat ? NEAR.pick.k : null;
+      return API.rpcOpt('app_request_trip_v3', { p_quote_id: s.quote_id, p_payment_method: S.pay, p_versao: VERSION, p_preferido: pk }, '__no').then(function (r) { if (r !== '__no') { NEAR.sent(r); return r; } return API.rpcOpt('app_request_trip_v2', { p_quote_id: s.quote_id, p_payment_method: S.pay, p_versao: VERSION }, '__no'); }).then(function (r) { return r === '__no' ? API.rpc('app_request_trip', { p_quote_id: s.quote_id, p_payment_method: S.pay }) : r; }); };
     var p = (Date.now() - (S.quotedAt || 0) > 240000) ? fetchQuotes().then(doReq) : doReq();
     p.then(function (t) {
       PL.addRecent(S.dest); S.trip = t; S.dest = null; S.route = null;
@@ -1085,13 +1106,24 @@ SCREENS.viagem = function () {
   var animate = function () {
     if (S.screen !== 'viagem') return;
     if (anim.to) {
-      var t = Math.min(1, (performance.now() - anim.t0) / 3800), e = t * (2 - t);
+      var t = Math.min(1, (performance.now() - anim.t0) / (anim.dur || 3800)), e = anim.dur ? t : t * (2 - t);
       anim.pos = { lat: anim.from.lat + (anim.to.lat - anim.from.lat) * e, lon: anim.from.lon + (anim.to.lon - anim.from.lon) * e };
-      MAPV.marker('car', anim.pos, '<div class="mk-veh me">' + (MV_ICONS.top[S.trip && S.trip.category_code] || MV_ICONS.top.mova_car) + '</div>', { rot: anim.h });
+      var tv = (S.trip && S.trip.driver && S.trip.driver.vehicle) || {};
+      MAPV.marker('car', anim.pos, VEH.html(S.trip && S.trip.category_code, tv.colour, tv.plate, 'me'), { rotIn: anim.h });
     }
     raf = requestAnimationFrame(animate);
   };
   raf = requestAnimationFrame(animate);
+  // 1.1.3: posição do parceiro ao vivo (~1 s, canal privado) → movimento suave sem esperar pela consulta de 3 s
+  S.onLivePos = function (p) {
+    if (S.screen !== 'viagem' || !S.trip || !S.trip.driver) return;
+    var q = { lat: +p.lat, lon: +p.lon };
+    if (!anim.to) { anim.from = q; anim.to = q; anim.pos = q; anim.h = p.h || 0; anim.t0 = performance.now(); return; }
+    anim.h = haversine(anim.pos, q) > 3 ? bearing(anim.pos, q) : (p.h != null ? +p.h : anim.h);
+    anim.from = anim.pos; anim.to = q; anim.t0 = performance.now(); anim.dur = Math.min(2500, Math.max(600, LIVE.gap || 1000));
+    S.trip.driver.location = { lat: q.lat, lon: q.lon, heading: anim.h, last_location_at: new Date().toISOString() };
+    if (S.follow && !userMoved && (!S.lastFollow || haversine(S.lastFollow, q) > 60)) { S.lastFollow = q; MAPV.setView(q, null, true); }
+  };
   var lastKey = '', lastDispatch = 0;
   var render = function (forceFit) {
     var t = S.trip; if (!t || !$('#sb')) return;
@@ -1102,7 +1134,7 @@ SCREENS.viagem = function () {
     if (dl) {
       var p = { lat: +dl.lat, lon: +dl.lon };
       if (!anim.to) { anim.from = p; anim.to = p; anim.pos = p; anim.h = dl.heading || 0; }
-      else if (haversine(anim.to, p) > 1) { anim.h = haversine(anim.pos, p) > 4 ? bearing(anim.pos, p) : (dl.heading || anim.h); anim.from = anim.pos; anim.to = p; anim.t0 = performance.now(); }
+      else if (haversine(anim.to, p) > 1 && !LIVE.fresh()) { anim.dur = 0; anim.h = haversine(anim.pos, p) > 4 ? bearing(anim.pos, p) : (dl.heading || anim.h); anim.from = anim.pos; anim.to = p; anim.t0 = performance.now(); }
     }
     var target = (st === 'em_andamento' || st === 'passageiro_recolhido') ? t.destination : t.origin;
     if (dl && ACTIVE.indexOf(st) >= 0) MAPV.line('route', [[+dl.lat, +dl.lon], [target.lat, target.lon]], { color: '#E60023', width: 4, dash: true });
@@ -1124,7 +1156,7 @@ SCREENS.viagem = function () {
       MAPV.marker('pulse', t.origin, '<div class="pulse-ring"></div>');
       html += '<div class="searching"><div class="pulse"></div><div class="grow"><div class="status-title">À procura de parceiro…</div><div class="muted small">' + esc((CAT[t.category_code] || {}).nome || t.category_name) + ' · ' + mzn(t.total_estimated) + ' · ' + esc(PAY[t.payment_method] || t.payment_method) + '</div></div></div>' +
         '<p class="small muted">Enviámos o pedido aos parceiros de ' + esc(((CAT[t.category_code] || {}).nome || '').toLowerCase()) + ' mais próximos' + (c ? ' em ' + esc(c.nome) : '') + '.</p>' +
-        '<button class="btn line" id="bCancelTop" style="margin:6px 0 4px">✖ Cancelar pedido</button>';
+        NEAR.prefHtml(t) + '<button class="btn line" id="bCancelTop" style="margin:6px 0 4px">✖ Cancelar pedido</button>';
     } else {
       MAPV.marker('pulse', null);
       var d = t.driver || {}, v = d.vehicle || {}, pin = (S.pins || {})[t.id];
@@ -1135,12 +1167,13 @@ SCREENS.viagem = function () {
       var eta = dl && target ? Math.max(1, Math.round(haversine({ lat: +dl.lat, lon: +dl.lon }, target) * 1.3 / ((CAT[t.category_code] || CAT.mova_car).speed / 3.6) / 60)) : null;
       var sub = st === 'motorista_chegou' ? 'O parceiro está à sua espera.' : (st === 'em_andamento' || st === 'passageiro_recolhido') ? 'Boa viagem! Chegada em ~' + (eta || '—') + ' min.' : 'Chega em ~' + (eta || '—') + ' min' + (dl && t.origin ? ' (' + km(Math.round(haversine({ lat: +dl.lat, lon: +dl.lon }, t.origin))) + ')' : '') + '.';
       html += '<div class="status-title">' + esc(TRIP_STATUS[st]) + '</div><p class="muted small" style="margin:2px 0 12px">' + sub + '</p>' +
-        '<div class="driver">' + (d.photo_url ? '<img class="avatar" id="dPhoto" alt="Fotografia do parceiro" src="' + esc(d.photo_url) + '">' : '<div class="avatar">' + esc(initials(d.name)) + '</div>') + '<div class="grow"><b class="ell" style="display:block">' + esc(d.name || '') + '</b><div class="small muted ell">★ ' + (d.rating_avg ? Number(d.rating_avg).toFixed(1) : 'novo') + ' · ' + esc((CAT[t.category_code] || {}).nome || t.category_name || '') + '</div><div class="small muted ell">' + esc([v.colour, v.make, v.model].filter(Boolean).join(' ')) + '</div></div><span class="plate">' + esc(v.plate || '') + '</span></div>' +
-        (st !== 'em_andamento' && st !== 'passageiro_recolhido' ? '<div class="safe-tip" id="tCheck">✅ Antes de entrar confirme: nome <b>' + esc((d.name || '').split(' ')[0]) + '</b>, matrícula <b>' + esc(v.plate || '—') + '</b> e ' + esc(((CAT[t.category_code] || {}).nome || 'veículo').toLowerCase()) + '.' + (t.category_code === 'mova_moto' ? ' Use o capacete que o parceiro lhe dá.' : '') + '</div>' : '') +
+        CONTACT.passengerCard(t) +
+        (st !== 'em_andamento' && st !== 'passageiro_recolhido' ? '<div class="safe-tip" id="tCheck">✅ Antes de entrar confirme: nome <b>' + esc((d.name || '').split(' ')[0]) + '</b>, matrícula <b>' + esc(v.plate || '—') + '</b> e ' + esc(((CAT[t.category_code] || {}).nome || 'veículo').toLowerCase()) + (v.colour || v.model ? ' <b>' + esc([v.make, v.model].filter(Boolean).join(' ')) + (v.colour ? ' ' + esc(String(v.colour).toLowerCase()) : '') + '</b>' : '') + '.' + (t.category_code === 'mova_moto' ? ' Use o capacete que o parceiro lhe dá.' : '') + '</div>' : '') +
         (pin && pin.selfie_necessaria && !pin.pin && st !== 'em_andamento' && st !== 'passageiro_recolhido' ? SELFIE.pinBoxHtml(pin) : '') +
+        MSG.html(t, 'passageiro') +
         (pin && pin.pin && !pin.confirmado && st !== 'em_andamento' && st !== 'passageiro_recolhido' ? '<div class="pin-box" id="tPin"><span>🔐 Código de recolha</span><b>' + esc(pin.pin) + '</b><small>Diga-o ao parceiro só quando estiver junto do veículo. Sem este código a viagem não começa.</small></div>' : '') +
         (SAFE.night() ? '<div class="safe-tip night" id="tNight">🌙 Viagem nocturna: partilhe a viagem com alguém de confiança. <a href="#" id="bNight">Partilhar agora</a></div>' : '') +
-        '<div class="acts">' + (d.phone ? '<a href="tel:' + esc(d.phone) + '"><i>📞</i>Ligar</a>' : '<button disabled><i>📞</i>Ligar</button>') + '<button id="bWa"><i>🟢</i>' + (SAFE.contact() ? 'Contacto' : 'WhatsApp') + '</button><button id="bShare"><i>📤</i>Partilhar</button><button class="sos" id="bSos2"><i>🆘</i>SOS</button></div>';
+        '<div class="acts" style="grid-template-columns:repeat(3,1fr)"><button id="bWa"><i>🛡️</i>' + (SAFE.contact() ? 'Contacto' : 'Enviar viagem') + '</button><button id="bShare"><i>📤</i>Partilhar</button><button class="sos" id="bSos2"><i>🆘</i>SOS</button></div>';
     }
     html += '<div style="margin-top:8px"><div class="kv"><span>Partida</span><span>' + esc(t.origin_address || '—') + '</span></div><div class="kv"><span>Destino</span><span>' + esc(t.destination_address || '—') + '</span></div><div class="kv"><span>Preço</span><b>' + mzn(t.total_estimated) + '</b></div><div class="kv"><span>Pagamento</span><span>' + esc(PAY[t.payment_method]) + '</span></div></div>';
     if (st !== 'em_andamento' && st !== 'passageiro_recolhido' && st !== 'procura_motorista' && st !== 'solicitada') html += '<button class="btn line" id="bCancel" style="margin-top:10px">✖ Cancelar viagem</button>';
@@ -1148,6 +1181,8 @@ SCREENS.viagem = function () {
     if ($('#bCancel')) $('#bCancel').onclick = function () { cancelTrip('passageiro'); };
     if ($('#bCancelTop')) $('#bCancelTop').onclick = function () { cancelTrip('passageiro'); };
     if ($('#bSelfie')) $('#bSelfie').onclick = function () { SELFIE.take(t).then(function () { delete S.pins[t.id]; toast('Selfie guardada. Já pode ver o código de recolha.'); render(); }, function (e) { if (e && !e.cancelled) toast(errMsg(e), true); }); };
+    CONTACT.bind(t, 'passageiro');
+    MSG.bind(t, 'passageiro'); LIVE.follow(t, 'passageiro');
     if ($('#bShare')) $('#bShare').onclick = function () { shareText(tripShareText(t)); };
     if ($('#bWa')) $('#bWa').onclick = function () { SAFE.shareTrusted(tripShareText(t)); };
     if ($('#bNight')) $('#bNight').onclick = function (e) { e.preventDefault(); SAFE.shareTrusted(tripShareText(t)); };
@@ -1159,7 +1194,8 @@ SCREENS.viagem = function () {
       if (S.screen !== 'viagem') return;
       if (!t) { S.trip = null; return go('passageiro'); }
       S.trip = t; render(); TRIPWATCH.check(t);
-      if ((t.status === 'procura_motorista' || t.status === 'solicitada') && Date.now() - lastDispatch > 8000) { lastDispatch = Date.now(); API.rpcOpt('app_dispatch_trip', { p_trip_id: t.id }, null).catch(function () {}); }
+      NEAR.prefPoll(t, render);
+      if ((t.status === 'procura_motorista' || t.status === 'solicitada') && Date.now() - lastDispatch > (NEAR.fast(t) ? 2500 : 8000)) { lastDispatch = Date.now(); API.rpcOpt('app_dispatch_trip', { p_trip_id: t.id }, null).catch(function () {}); }
       schedule(tick, ACTIVE.indexOf(t.status) >= 0 ? 3000 : CFG.pollSeconds * 1000);
     }).catch(function (e) { if (S.screen === 'viagem') { console.warn(e.message); schedule(tick, 6000); } });
   };
@@ -1375,7 +1411,7 @@ SCREENS.registo = function (o) {
   if (step === 1) {
     html += '<h2>Com que veículo vai trabalhar?</h2><p class="muted small">Só recebe pedidos da sua categoria e da sua cidade. Os documentos pedidos dependem da categoria.</p>' +
       CATS.map(function (c) { return '<button class="cat ' + (R.cat === c ? 'on' : '') + '" data-c="' + c + '"><div class="em">' + MV_ICONS.side[c] + '</div><div class="nm"><b>' + CAT[c].nome + '</b><span>' + CAT[c].desc + '</span></div></button>'; }).join('') +
-      '<div style="height:10px"></div><button class="btn" id="rNext" ' + (R.cat ? '' : 'disabled') + '>Continuar</button>';
+      PSELF.notice('registo') + '<div style="height:10px"></div><button class="btn" id="rNext" ' + (R.cat ? '' : 'disabled') + '>Continuar</button>';
   } else if (step === 2) {
     var ph = u.phone || accountPhone();
     html += '<h2>Os seus dados</h2><div class="card">' +
@@ -1390,12 +1426,12 @@ SCREENS.registo = function (o) {
     html += '<h2>O seu ' + (R.cat === 'mova_car' ? 'carro' : R.cat === 'mova_moto' ? 'moto' : 'txopela') + '</h2><div class="card">' +
       '<label>Matrícula</label><input id="vP" style="text-transform:uppercase" value="' + esc(R.plate || '') + '" placeholder="Ex.: AFM 123 MC">' +
       '<div class="row"><div><label>Marca</label><input id="vMk" value="' + esc(R.make || '') + '" placeholder="' + (R.cat === 'mova_car' ? 'Toyota' : R.cat === 'mova_moto' ? 'Honda' : 'Bajaj') + '"></div><div><label>Modelo</label><input id="vMd" value="' + esc(R.model || '') + '" placeholder="' + (R.cat === 'mova_car' ? 'Vitz' : R.cat === 'mova_moto' ? 'CG 125' : 'RE') + '"></div></div>' +
-      '<div class="row"><div><label>Ano</label><input id="vY" inputmode="numeric" value="' + esc(R.year || '') + '"></div><div><label>Cor</label><input id="vC" value="' + esc(R.colour || '') + '"></div></div></div>' +
+      '<div class="row"><div><label>Ano</label><input id="vY" inputmode="numeric" value="' + esc(R.year || '') + '"></div><div><label>Cor</label>' + PSELF.colourSelect(R.colour) + '</div></div>' + PSELF.vehNote() + '</div>' +
       '<button class="btn" id="rNext">Guardar e continuar</button>';
   } else {
     var d = p.driver; var cat = (d && d.category_code) || R.cat || 'mova_car';
     var have = {}; ((d && d.documents) || []).forEach(function (x) { have[x.doc_type] = x; });
-    html += '<h2>Documentos</h2><p class="muted small">Fotografe cada documento (legível, sem reflexos). Se preferir, toque em 🏢 e entregue o original no escritório MOVAYAKO.</p><div class="card">' +
+    html += PSELF.signupHtml() + '<h2>Documentos</h2><p class="muted small">Fotografe cada documento (legível, sem reflexos). Se preferir, toque em 🏢 e entregue o original no escritório MOVAYAKO.</p><div class="card">' +
       (DOCS[cat] || DOCS.mova_car).map(function (x) {
         var h = have[x[0]], s = h ? (DOC_STATUS[h.status] || [h.status, '']) : null;
         return '<div class="doc"><div class="nm">' + esc(DOC_LABEL[x[0]]) + (x[1] ? '' : ' <span class="small muted">(opcional)</span>') + (x[2] ? '<small>' + esc(x[2]) + '</small>' : '') + (h && h.storage_path === 'presencial' ? '<small>Entrega no escritório</small>' : '') + '</div>' +
@@ -1424,7 +1460,9 @@ SCREENS.registo = function (o) {
       var b = this;
       R.plate = $('#vP').value.trim().toUpperCase(); R.make = $('#vMk').value.trim(); R.model = $('#vMd').value.trim(); R.year = $('#vY').value.trim(); R.colour = $('#vC').value.trim(); LS.set('reg', R);
       if (R.plate.length < 4) return toast('Indique a matrícula', true);
-      if (R.make.length < 2 || !R.model) return toast('Indique a marca e o modelo', true);
+      if (R.make.length < 2) return toast('Indique a marca do veículo', true);
+      if (!R.model) return toast('Indique o modelo do veículo', true);
+      if (!R.colour) return toast('Escolha a cor do veículo', true);
       busy(b, true);
       API.rpc('app_register_driver', { p_full_name: R.name, p_phone: R.phone, p_category_code: R.cat, p_plate: R.plate, p_make: R.make, p_model: R.model,
         p_year: R.year ? parseInt(R.year, 10) : null, p_colour: R.colour || null, p_license_number: R.carta, p_national_id_number: R.bi,
@@ -1448,8 +1486,10 @@ SCREENS.registo = function (o) {
     $$('button[data-off]').forEach(function (b) {
       b.onclick = function () { busy(b, true); API.rpc('app_driver_add_document', { p_doc_type: b.dataset.off, p_storage_path: 'presencial' }).then(function (pr) { S.profile = pr; go('registo', { step: 4 }); }).catch(function (e) { busy(b, false); toast(errMsg(e), true); }); };
     });
+    PSELF.signupBind();
     $('#rSubmit').onclick = function () {
       var d = (S.profile || {}).driver; if (!d) return go('registo', { step: 1 });
+      if (!PSELF.st.registo) return toast('Falta a selfie ao vivo (no topo desta página).', true);
       var have = {}; (d.documents || []).forEach(function (x) { have[x.doc_type] = 1; });
       var miss = (DOCS[d.category_code] || []).filter(function (x) { return x[1] && !have[x[0]]; });
       if (miss.length) return toast('Falta: ' + miss.map(function (x) { return DOC_LABEL[x[0]]; }).join(', '), true);
@@ -1466,9 +1506,9 @@ SCREENS.registo = function (o) {
 var DRV = {
   t: null, on: false,
   start: function () { if (DRV.on) return; DRV.on = true; DRV.watch(); DRV.poll(); },
-  stop: function () { RING.offline(); DRV.on = false; clearTimeout(DRV.t); stopWatch(); hideOffer(); wake(false); S.drv = null; },
+  stop: function () { LIVE.leave(); RING.offline(); DRV.on = false; clearTimeout(DRV.t); stopWatch(); hideOffer(); wake(false); S.drv = null; },
   watch: function () {
-    startWatch(function (me) { if (S.screen === 'parceiro') MAPV.marker('me', me, myVehicleHtml(), { rot: me.heading }); reportLocation(false); });
+    startWatch(function (me) { if (S.screen === 'parceiro') MAPV.marker('me', me, myVehicleHtml(), { rotIn: me.heading }); reportLocation(false); LIVE.sendPos(me); });
   },
   poll: function () {
     clearTimeout(DRV.t);
@@ -1481,7 +1521,7 @@ var DRV = {
       wake(!!(r.is_online || r.active_trip));
       if (r.active_trip) S.drvTrip = r.active_trip;
       else if (prevTrip) {
-        S.drvTrip = null;
+        S.drvTrip = null; LIVE.leave();
         API.rpc('app_active_trip', { p_role: 'motorista' }).then(function (t) {
           if (t && t.id === prevTrip.id && t.status === 'concluida' && !t.rated_by_driver) { if (S.screen !== 'avaliar') { S.trip = t; go('avaliar'); } }
           else if (t && t.id === prevTrip.id && t.status === 'cancelada') toast('A viagem #' + t.trip_number + ' foi cancelada' + (t.cancelled_by === 'passageiro' ? ' pelo passageiro.' : '.'), true);
@@ -1497,7 +1537,7 @@ var DRV = {
     });
   }
 };
-function myVehicleHtml() { var d = (S.profile || {}).driver || {}; return '<div class="mk-veh me">' + (MV_ICONS.top[d.category_code] || MV_ICONS.top.mova_car) + '</div>'; }
+function myVehicleHtml() { var d = (S.profile || {}).driver || {}, v = d.vehicle || {}; return VEH.html(d.category_code || v.category_code, v.colour, v.plate, 'me'); }
 function beep() {
   try { if (navigator.vibrate) navigator.vibrate([300, 150, 300]); } catch (e) {}
   try { var C = window.AudioContext || window.webkitAudioContext; if (!C) return; var c = S.ac || (S.ac = new C()); [0, .45].forEach(function (dl) { var o = c.createOscillator(), g = c.createGain(); o.frequency.value = 880; o.connect(g); g.connect(c.destination); g.gain.setValueAtTime(.25, c.currentTime + dl); o.start(c.currentTime + dl); o.stop(c.currentTime + dl + .3); }); } catch (e) {}
@@ -1517,8 +1557,8 @@ SCREENS.parceiro = function () {
   MAPV.on('click', function (e) {
     if (S.drv && S.drv.is_online && (!S.me || S.me.manual)) { S.me = { lat: e.lngLat ? e.lngLat.lat : e.latlng.lat, lon: e.lngLat ? e.lngLat.lng : e.latlng.lng, manual: true }; MAPV.marker('me', S.me, myVehicleHtml()); reportLocation(true).then(function () { toast('Posição indicada manualmente'); }); }
   });
-  if (S.me) MAPV.marker('me', S.me, myVehicleHtml(), { rot: S.me.heading });
-  locateOnce().then(function (p) { if (p && S.screen === 'parceiro') { if (!S.me) S.me = p; MAPV.setView(p, 15, false); MAPV.marker('me', S.me, myVehicleHtml(), { rot: S.me.heading }); } });
+  if (S.me) MAPV.marker('me', S.me, myVehicleHtml(), { rotIn: S.me.heading });
+  locateOnce().then(function (p) { if (p && S.screen === 'parceiro') { if (!S.me) S.me = p; MAPV.setView(p, 15, false); MAPV.marker('me', S.me, myVehicleHtml(), { rotIn: S.me.heading }); } });
   S.dSheet = makeSheet($('#sheet'), [330, 'max'], 0, function (i, v) { fabsAbove(v); });
   S.earn = S.earn || null; S.fitTrip = null;
   loadEarnSummary(); API.rpc('app_profile').then(function (np) { S.profile = np; if (S.screen === 'parceiro') dRender(); }).catch(function () {});
@@ -1547,7 +1587,8 @@ function dRender() {
     html += '<div class="steps">' + [1, 2, 3, 4].map(function (i) { return '<i class="' + (step >= i ? 'on' : '') + '"></i>'; }).join('') + '</div>' +
       '<div class="row" style="align-items:flex-start"><div class="grow"><div class="status-title">' + esc(t.status === 'aceite' || t.status === 'motorista_a_caminho' ? 'Vá buscar o passageiro' : TRIP_STATUS[t.status]) + '</div><div class="small muted">#' + t.trip_number + ' · ' + esc(PAY[t.payment_method]) + '</div></div><div class="big" style="font-size:24px;flex:0 0 auto">' + mzn(t.total_estimated) + '</div></div>' +
       SELFIE.partnerHtml(t) +
-      '<div class="driver" style="margin-top:12px"><div class="avatar">' + esc(initials(pas.name)) + '</div><div class="grow"><b class="ell" style="display:block">' + esc(pas.name || '') + '</b><div class="small muted">★ ' + (pas.rating_avg ? Number(pas.rating_avg).toFixed(1) : 'novo') + '</div></div>' + (pas.phone ? '<a class="icon-btn" style="box-shadow:none;background:var(--chip);text-decoration:none" href="tel:' + esc(pas.phone) + '" aria-label="Ligar">📞</a>' : '') + '</div>' +
+      CONTACT.partnerCard(t) +
+      MSG.html(t, 'motorista') +
       '<div style="margin-top:8px"><div class="kv"><span>🟢 Recolha</span><span>' + esc(t.origin_address || '—') + '</span></div><div class="kv"><span>🟥 Destino</span><span>' + esc(t.destination_address || '—') + '</span></div></div>' +
       '<div class="acts" style="grid-template-columns:repeat(3,1fr)"><button id="bNav"><i>🧭</i>Navegar</button>' + (t.status !== 'em_andamento' ? '<button id="bDC"><i>✖</i>Cancelar</button>' : '<button id="bShareD"><i>📤</i>Partilhar</button>') + '<button class="sos" id="bDSOS"><i>🆘</i>SOS</button></div>' +
       (next && next[0] === 'em_andamento' ? '<div class="pin-in"><label for="dPin">🔐 Código de recolha dito pelo passageiro</label><input id="dPin" inputmode="numeric" maxlength="4" autocomplete="off" placeholder="0000" value="' + esc(S.dPinVal || '') + '"></div>' : '') +
@@ -1555,6 +1596,8 @@ function dRender() {
       (next ? '<button class="btn ' + (next[0] === 'concluida' ? 'ok' : '') + '" id="bNext" style="margin-top:6px">' + next[1] + '</button>' : '');
     sb.innerHTML = html;
     SELFIE.partnerBind(t);
+    CONTACT.bind(t, 'motorista');
+    MSG.bind(t, 'motorista'); LIVE.follow(t, 'motorista');
     $('#bNav').onclick = function () { openExternal('https://www.google.com/maps/dir/?api=1&travelmode=driving&destination=' + goTo.lat + ',' + goTo.lon); };
     if ($('#bDC')) $('#bDC').onclick = function () { S.trip = t; cancelTrip('motorista'); };
     if ($('#dPin')) $('#dPin').oninput = function () { S.dPinVal = this.value.replace(/\D/g, '').slice(0, 4); };
@@ -1609,7 +1652,7 @@ function safetyCheck(cat) {   // verificação diária antes de ficar online
 function toggleOnline() {
   var bb = $('#bOnline'), wantOn = !(S.drv && S.drv.is_online), cat = ((S.profile || {}).driver || {}).category_code;
   if (!wantOn) return toggleOnlineGo();
-  safetyCheck(cat).then(function (ok) { if (ok) { if (SAFE.night()) toast('🌙 Turno nocturno: confirme o código de recolha e mantenha o SOS à mão.'); toggleOnlineGo(); } });
+  safetyCheck(cat).then(function (ok) { return ok ? PSELF.daily() : false; }).then(function (ok) { if (ok) { if (SAFE.night()) toast('🌙 Turno nocturno: confirme o código de recolha e mantenha o SOS à mão.'); toggleOnlineGo(); } });
 }
 function toggleOnlineGo() {
   var b = $('#bOnline'), want = !(S.drv && S.drv.is_online);
@@ -2130,7 +2173,7 @@ document.addEventListener('click', function (e) {
   if (!e.target || !e.target.closest || !e.target.closest('.ver-tap')) return;
   if (Date.now() - VTAP.t > 5000) VTAP.n = 0;
   VTAP.t = Date.now(); VTAP.n++;
-  if (VTAP.n >= 7) { VTAP.n = 0; closeDrawer(); closeModal(); S.prevScreen = S.screen; go('admin'); }
+  if (VTAP.n >= 7) { VTAP.n = 0; closeDrawer(); closeModal(); S.prevScreen = S.screen; go('entrada'); }
 }, true);
 
 SCREENS.admin = function () {
@@ -2168,11 +2211,11 @@ SCREENS.admin = function () {
 
 SCREENS.adminPainel = function () {
   S.screen = 'admin';
-  var tabs = [['resumo', 'Resumo'], ['parceiros', 'Parceiros'], ['passageiros', 'Passageiros'], ['mapa', 'Mapa'], ['viagens', 'Hoje'], ['decisoes', 'Decisões']];
+  var tabs = [['resumo', 'Resumo'], ['parceiros', 'Parceiros'], ['passageiros', 'Passageiros'], ['mapa', 'Mapa'], ['viagens', 'Hoje'], ['decisoes', 'Decisões'], ['cofre', '🔒 Cofre'], ['policia', '👮 Polícia'], ['acessos', 'Acessos']];
   var pg = page('Administração', function () { if (API.session && S.role) boot(); else go('escolha'); },
     '<div class="seg adm-tabs" id="admTabs">' + tabs.map(function (t) { return '<button data-t="' + t[0] + '" class="' + (ADM.tab === t[0] ? 'on' : '') + '">' + t[1] + '</button>'; }).join('') + '</div><div id="admBody"><div class="center" style="padding:30px"><div class="spinner dk"></div></div></div>' +
     '<div class="row" style="margin-top:18px"><button class="btn ghost sm" id="admCode">Mudar código</button><button class="btn line sm" id="admOut">Sair da administração</button></div><p class="tiny muted center">Decisões sobre contas exigem motivo e ficam registadas (quem, quando, porquê).</p>');
-  $$('#admTabs button').forEach(function (b) { b.onclick = function () { ADM.tab = b.dataset.t; MAPV.destroy(); clearTimeout(ADM.mt); go('admin'); }; });
+  $$('#admTabs button').forEach(function (b) { b.onclick = function () { ADM.tab = b.dataset.t; LIVE.adminStop(); MAPV.destroy(); clearTimeout(ADM.mt); go('admin'); }; });
   $('#admOut').onclick = function () { API.rpc('app_admin_sair', { p_token: ADM.token }).catch(function () {}); ADM.token = null; if (API.session && S.role) boot(); else go('escolha'); };
   $('#admCode').onclick = function () {
     modal('<h2>Mudar código</h2><label>Código actual</label><input id="m1" type="password"><label>Código novo</label><input id="m2" type="password"><label>Repita o novo</label><input id="m3" type="password"><div style="height:12px"></div><div class="row"><button class="btn ghost" id="mNo">Cancelar</button><button class="btn" id="mOk">Guardar</button></div>', function (m) {
@@ -2198,6 +2241,9 @@ SCREENS.adminPainel = function () {
   } else if (ADM.tab === 'parceiros' && ADM.lista) { ADM.lista(body, 'parceiro');
   } else if (ADM.tab === 'passageiros' && ADM.lista) { ADM.lista(body, 'passageiro');
   } else if (ADM.tab === 'decisoes' && ADM.registo) { ADM.registo(body);
+  } else if (ADM.tab === 'cofre') { COFRE.screen(body, 'admin');
+  } else if (ADM.tab === 'policia') { POLADM.lista(body);
+  } else if (ADM.tab === 'acessos') { POLADM.acessos(body);
   } else if (ADM.tab === 'passageiros') {
     body.innerHTML = '<input id="aq" placeholder="Procurar nome ou telefone" value="' + esc(ADM.q) + '"><div id="al" style="margin-top:10px"></div>';
     var draw = function () {
@@ -2253,11 +2299,12 @@ SCREENS.adminPainel = function () {
     MAPV.create($('#admMap'), CFG.center, 13);
     var tick = function () {
       if (S.screen !== 'admin' || ADM.tab !== 'mapa' || !ADM.token) return;
-      ADM.rpc('app_admin_online').then(function (l) {
+      ADM.rpc('app_admin_online_v3').catch(function (e) { if (e && (e.status === 404 || /PGRST202|Could not find/i.test(e.message || ''))) return ADM.rpc('app_admin_online_v2'); throw e; }).catch(function (e) { if (e && (e.status === 404 || /PGRST202|Could not find/i.test(e.message || ''))) return ADM.rpc('app_admin_online'); throw e; }).then(function (l) {
+        LIVE.adminSync(l);
         Object.keys(MAPV.markers).forEach(function (k) { if (/^o-/.test(k) && !l.some(function (x) { return 'o-' + x.id === k; })) MAPV.marker(k, null); });
-        l.forEach(function (x) { MAPV.marker('o-' + x.id, { lat: x.lat, lon: x.lon }, '<div class="mk-veh" title="' + esc(x.nome) + '">' + (MV_ICONS.top[x.categoria] || MV_ICONS.top.mova_car) + '</div>', { rot: x.rumo || 0 }); });
-        if ($('#admMapInfo')) $('#admMapInfo').innerHTML = l.length ? l.map(function (x) { return (x.em_viagem ? '🚕 ' : '🟢 ') + esc(x.nome) + ' · ' + esc(x.matricula || '') + ' · ' + esc(dt(x.ultima_posicao)); }).join('<br>') : 'Nenhum parceiro online agora.';
-        ADM.mt = setTimeout(tick, 15000);
+        l.forEach(function (x) { if (!LIVE.adm[x.id] || !LIVE.adm[x.id].pos) MAPV.marker('o-' + x.id, { lat: x.lat, lon: x.lon }, VEH.html(x.categoria, x.cor, x.matricula), { rotIn: x.rumo || 0 }); });
+        if ($('#admMapInfo')) $('#admMapInfo').innerHTML = l.length ? l.map(function (x) { return (x.em_viagem ? '🚕 ' : '🟢 ') + esc(x.nome) + ' · ' + VEH.swatch(x.categoria, x.cor) + esc([x.matricula, x.modelo, x.cor].filter(Boolean).join(' · ')) + ' · ' + esc(dt(x.ultima_posicao)); }).join('<br>') : 'Nenhum parceiro online agora.';
+        ADM.mt = setTimeout(tick, 10000);
       }).catch(fail);
     };
     tick();
@@ -2667,10 +2714,1084 @@ SCREENS.toque = function () {
   if ($('#tNotif')) $('#tNotif').onclick = function () { try { Notification.requestPermission().then(function () { go('toque'); }); } catch (e) {} };
 };
 
+/* ================= 1.1.2: veículos no mapa com a cor real e a matrícula =================
+ * Cada veículo registado é desenhado com o ícone da sua categoria (carro / moto / txopela), pintado na cor do campo
+ * vehicles.colour, com contorno que o separa do mapa claro e escuro, e a MATRÍCULA numa etiqueta por cima.
+ * Só o ícone roda com a direcção; a etiqueta fica sempre direita e legível.
+ * Com muitos veículos juntos (zoom afastado) as etiquetas que se sobrepõem escondem-se; o veículo continua visível. */
+var VEH = (function () {
+  var fold = function (s) { return String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9# ]+/g, ' ').replace(/\s+/g, ' ').trim(); };
+  // cores comuns (pt-MZ / pt-PT / pt-BR e inglês) → hex; masculino e feminino
+  var BASE = [
+    [/^(branc|white|alv)/, '#f7f7f5'], [/^(pret|negr|black)/, '#17191c'], [/^(prat|prateado|silver|metalizad)/, '#b9bfc6'],
+    [/^(cinz|grey|gray|chumbo|grafite)/, '#7c838c'], [/^(vermelh|encarnad|red|escarlate)/, '#d4202c'], [/^(vinho|bordo|bordeaux|grena|maroon|burgund)/, '#7a1a2a'],
+    [/^(azul|blue|navy|marinho)/, '#1f5fd1'], [/^(celeste|turquesa|ciano|cyan)/, '#2bb3d6'], [/^(verde|green|oliva)/, '#1f9a4e'],
+    [/^(amarel|yellow)/, '#f5c400'], [/^(dourad|ouro|gold)/, '#c9a23a'], [/^(castanh|marrom|brown|chocolate|cafe)/, '#7a4a26'],
+    [/^(bege|beige|creme|cream|champanhe|champagne|areia)/, '#d8c7a0'], [/^(laranj|orange|alaranjad)/, '#f07818'],
+    [/^(rox|lilas|violeta|purple|lilac)/, '#6c3cc4'], [/^(rosa|pink|cor de rosa)/, '#e2558f']
+  ];
+  var DEF = { mova_car: '#E60023', mova_moto: '#2a2d33', mova_txopela: '#FFD400' };
+  var shade = function (hex, k) {   // k<0 escurece, k>0 clareia
+    var n = parseInt(hex.slice(1), 16), r = n >> 16 & 255, g = n >> 8 & 255, b = n & 255;
+    var f = function (c) { return Math.round(k < 0 ? c * (1 + k) : c + (255 - c) * k); };
+    return '#' + [f(r), f(g), f(b)].map(function (c) { return ('0' + Math.max(0, Math.min(255, c)).toString(16)).slice(-2); }).join('');
+  };
+  var lum = function (hex) { var n = parseInt(hex.slice(1), 16); return (0.299 * (n >> 16 & 255) + 0.587 * (n >> 8 & 255) + 0.114 * (n & 255)) / 255; };
+  var hex = function (colour) {
+    var s = fold(colour); if (!s) return null;
+    var m = s.match(/#([0-9a-f]{6}|[0-9a-f]{3})\b/);
+    if (m) { var h = m[1]; if (h.length === 3) h = h.split('').map(function (c) { return c + c; }).join(''); return '#' + h; }
+    var words = s.split(' '), out = null;
+    for (var i = 0; i < words.length && !out; i++) for (var j = 0; j < BASE.length; j++) if (BASE[j][0].test(words[i])) { out = BASE[j][1]; break; }
+    if (!out) return null;
+    if (/\b(escur[oa]|dark|fechad[oa])\b/.test(s)) out = shade(out, -0.35);
+    else if (/\b(clar[oa]|light|bebe)\b/.test(s)) out = shade(out, 0.4);
+    return out;
+  };
+  // pinta o ícone visto de cima. body = cor do veículo; contorno contrastante (escuro em cores claras, claro em cores escuras)
+  var svg = function (cat, body) {
+    var L = lum(body), dark = L < 0.35;
+    var edge = dark ? '#eef1f5' : '#111318', glass = dark ? '#8fa0b5' : '#26303b', hi = shade(body, dark ? 0.25 : -0.12);
+    if (cat === 'mova_moto') {
+      return '<svg viewBox="0 0 48 48" aria-hidden="true"><rect x="21" y="3.5" width="6" height="9" rx="3" fill="#222" stroke="' + edge + '" stroke-width="1"/><rect x="21" y="35.5" width="6" height="9" rx="3" fill="#222" stroke="' + edge + '" stroke-width="1"/>' +
+        '<rect x="18.5" y="11.5" width="11" height="25" rx="5.5" fill="' + body + '" stroke="' + edge + '" stroke-width="1.8"/><rect x="13" y="12.5" width="22" height="3.2" rx="1.6" fill="#3a3f47" stroke="' + edge + '" stroke-width=".8"/>' +
+        '<rect x="20.5" y="22" width="7" height="11" rx="3.5" fill="' + hi + '"/><circle cx="24" cy="27" r="4.6" fill="#FFD400" stroke="#111" stroke-width="1.3"/><circle cx="24" cy="8.5" r="1.4" fill="#fff"/>' +
+        '<g class="mk-gl"><circle cx="22.6" cy="25.6" r="1.5" fill="#fff" opacity=".7"/><rect x="19.6" y="13" width="1.6" height="20" rx=".8" fill="#fff" opacity=".25"/><rect x="22" y="43.4" width="4" height="1.3" rx=".6" fill="#e0242f"/></g></svg>';
+    }
+    if (cat === 'mova_txopela') {
+      return '<svg viewBox="0 0 48 48" aria-hidden="true"><path d="M24 4.5c-6.2 0-9.5 4.1-9.5 8.4v24.4c0 3.2 2.2 6.2 5.4 6.2h8.2c3.2 0 5.4-3 5.4-6.2V12.9c0-4.3-3.3-8.4-9.5-8.4z" fill="' + body + '" stroke="' + edge + '" stroke-width="1.9"/>' +
+        '<rect x="18" y="16" width="12" height="16" rx="3" fill="' + glass + '"/><rect x="18.5" y="9" width="11" height="4" rx="2" fill="' + glass + '"/><circle cx="24" cy="6.8" r="1.4" fill="#fff"/>' +
+        '<g class="mk-gl"><path d="M17 9.5c1.5-2.6 4-3.6 7-3.6" stroke="#fff" stroke-width="1.4" fill="none" opacity=".5"/><rect x="16.2" y="14" width="2" height="24" rx="1" fill="#fff" opacity=".2"/><rect x="20" y="41.6" width="8" height="1.4" rx=".7" fill="#e0242f"/></g></svg>';
+    }
+    return '<svg viewBox="0 0 48 48" aria-hidden="true"><rect x="14.5" y="4.5" width="19" height="39" rx="8.5" fill="' + body + '" stroke="' + edge + '" stroke-width="1.9"/>' +
+      '<rect x="17" y="13" width="14" height="8" rx="3" fill="' + glass + '"/><rect x="17" y="30" width="14" height="6" rx="3" fill="' + glass + '"/><rect x="18" y="22" width="12" height="7" rx="2" fill="' + hi + '"/>' +
+      '<circle cx="18.5" cy="7.6" r="1.6" fill="#FFD400"/><circle cx="29.5" cy="7.6" r="1.6" fill="#FFD400"/>' +
+      '<g class="mk-gl"><rect x="12" y="14.5" width="3" height="4" rx="1.2" fill="' + body + '" stroke="' + edge + '" stroke-width=".9"/><rect x="33" y="14.5" width="3" height="4" rx="1.2" fill="' + body + '" stroke="' + edge + '" stroke-width=".9"/>' +
+      '<path d="M18.5 14.2l4-0.6-3.2 5.6z" fill="#fff" opacity=".45"/><rect x="16" y="5.5" width="3" height="36" rx="1.5" fill="#fff" opacity=".18"/><rect x="18" y="41.2" width="4" height="1.6" rx=".8" fill="#e0242f"/><rect x="26" y="41.2" width="4" height="1.6" rx=".8" fill="#e0242f"/></g></svg>';
+  };
+  var plateTxt = function (p) { return String(p || '').toUpperCase().replace(/\s+/g, ' ').trim().slice(0, 14); };
+  var V = {
+    hex: hex,
+    fill: function (cat, colour) { return hex(colour) || DEF[cat] || DEF.mova_car; },
+    // HTML do marcador. v = {c|cat, cor|colour, p|plate}; cls extra ('me' para o próprio / o atribuído)
+    html: function (cat, colour, plate, cls, rank) {
+      cat = DEF[cat] ? cat : 'mova_car';
+      var f = V.fill(cat, colour), pl = plateTxt(plate);
+      return '<div class="mk-v ' + (cls || '') + '" data-cat="' + cat + '" data-fill="' + f + '"' + (pl ? ' data-plate="' + esc(pl) + '"' : '') + (rank ? ' data-rank="' + rank + '"' : '') + '>' +
+        (pl ? '<div class="mk-plate">' + esc(pl) + '</div>' : '') + '<div class="mk-rot">' + svg(cat, f) + '</div>' + (rank ? '<div class="mk-rank">' + rank + '</div>' : '') + '</div>';
+    },
+    // pequena amostra de cor para cartões
+    swatch: function (cat, colour) { var f = V.fill(cat, colour); return '<i class="cor-amostra" style="background:' + f + '" aria-hidden="true"></i>'; },
+    // esconder etiquetas sobrepostas / zoom muito afastado
+    tLast: 0,
+    declutter: function (force) {
+      var now = Date.now(); if (!force && now - V.tLast < 250) return; V.tLast = now;
+      var m = MAPV.m; if (!m) return;
+      var z = m.getZoom ? m.getZoom() : 15, els = [];
+      Object.keys(MAPV.markers).forEach(function (k) {
+        var mk = MAPV.markers[k], el = mk && (mk.getElement ? mk.getElement() : mk._icon);
+        var root = el && (el.classList && el.classList.contains('mk-v') ? el : el.querySelector && el.querySelector('.mk-v'));
+        if (!root) return; var lab = root.querySelector('.mk-plate'); if (!lab) return;
+        var r = root.querySelector('.mk-rot').getBoundingClientRect();
+        els.push({ lab: lab, me: root.classList.contains('me'), x: r.left + r.width / 2, y: r.top, w: Math.max(54, lab.offsetWidth || 64) + 4, h: 20 });
+      });
+      els.sort(function (a, b) { return (b.me ? 1 : 0) - (a.me ? 1 : 0); });
+      var shown = [];
+      els.forEach(function (e) {
+        var hide = !e.me && z < 12.5;
+        if (!hide) hide = shown.some(function (s) { return Math.abs(s.x - e.x) < (s.w + e.w) / 2 && Math.abs(s.y - e.y) < s.h; });
+        e.lab.classList.toggle('esc', hide);
+        if (!hide) shown.push(e);
+      });
+    },
+    hook: function () {   // liga a arrumação das etiquetas ao mapa actual (uma vez por mapa)
+      var m = MAPV.m; if (!m || m.__vehHook) return; m.__vehHook = true;
+      var f = function () { V.declutter(true); };
+      m.on('zoomend', f); m.on('moveend', f); m.on('zoom', function () { V.declutter(); });
+    }
+  };
+  return V;
+})();
+
+/* ================= 1.1.2: contactos na viagem (depois de o parceiro aceitar) =================
+ * O servidor só devolve o telefone às duas pessoas da viagem, de «aceite» até 30 min depois de terminar/cancelar,
+ * e regista cada revelação. Tocar em Ligar/WhatsApp também fica registado (app_viagem_contacto). */
+var CONTACT = {
+  ph: {},   // fotografias do parceiro (URL assinado) por viagem
+  fmt: function (p) {
+    var d = phoneDigits(p); if (!d) return '';
+    if (/^258\d{9}$/.test(d)) return '+258 ' + d.slice(3, 5) + ' ' + d.slice(5, 8) + ' ' + d.slice(8);
+    return '+' + d;
+  },
+  phoneBlock: function (phone, who) {
+    if (!phone) return '<div class="ct-tel off" id="ctTel"><small>📵 O número de ' + who + ' aparece aqui só durante a viagem.</small></div>';
+    return '<div class="ct-tel" id="ctTel"><span class="small muted">Telefone</span><b id="ctNum">' + esc(CONTACT.fmt(phone)) + '</b></div>' +
+      '<div class="ct-btns"><button class="btn ct-call" id="ctCall" data-tel="' + esc(phone) + '">📞 Ligar</button><button class="btn ct-wa" id="ctWa" data-tel="' + esc(phone) + '">💬 WhatsApp</button></div>';
+  },
+  passengerCard: function (t) {
+    var d = t.driver || {}, v = d.vehicle || {}, cat = t.category_code || v.category_code, ph = CONTACT.ph[t.id];
+    var foto = ph && ph.url ? '<img class="avatar big" id="dPhoto" alt="Fotografia do parceiro" src="' + esc(ph.url) + '">' : (d.photo_url ? '<img class="avatar big" id="dPhoto" alt="Fotografia do parceiro" src="' + esc(d.photo_url) + '">' : '<div class="avatar big">' + esc(initials(d.name)) + '</div>');
+    return '<div class="ct-card" id="ctCard"><div class="driver">' + foto + '<div class="grow"><b class="ct-name" id="ctName">' + esc(d.name || '') + '</b><div class="small muted">★ ' + (d.rating_avg ? Number(d.rating_avg).toFixed(1) : 'novo') + (d.rating_count ? ' (' + d.rating_count + ')' : '') + ' · Parceiro MOVAYAKO</div></div></div>' +
+      '<div class="ct-veh" id="tVeh"><div class="ct-vic">' + VEH.html(cat, v.colour, '', '').replace('class="mk-v ', 'class="mk-v ct ') + '</div><div class="grow"><b>' + esc((CAT[cat] || {}).nome || t.category_name || '') + (v.make || v.model ? ' · ' + esc([v.make, v.model].filter(Boolean).join(' ')) : '') + '</b>' +
+      '<div class="small veh-linha">' + VEH.swatch(cat, v.colour) + '<span>Cor: <b>' + esc(v.colour || '—') + '</b></span></div></div><span class="plate" id="tPlate">' + esc(v.plate || '—') + '</span></div>' +
+      CONTACT.phoneBlock(d.phone, 'parceiro') + '</div>';
+  },
+  partnerCard: function (t) {
+    var p = t.passenger || {};
+    return '<div class="ct-card" id="ctCard" style="margin-top:12px"><div class="driver"><div class="avatar">' + esc(initials(p.name)) + '</div><div class="grow"><b class="ct-name" id="ctName">' + esc(p.name || '') + '</b><div class="small muted">★ ' + (p.rating_avg ? Number(p.rating_avg).toFixed(1) : 'novo') + ' · Passageiro</div></div></div>' +
+      CONTACT.phoneBlock(p.phone, 'passageiro') + '</div>';
+  },
+  bind: function (t, papel) {
+    var log = function (canal) { API.rpcOpt('app_viagem_contacto', { p_trip_id: t.id, p_canal: canal }, null).catch(function () {}); };
+    if ($('#ctCall')) $('#ctCall').onclick = function () { var n = this.dataset.tel; openExternal('tel:' + n); log('ligar'); };
+    if ($('#ctWa')) $('#ctWa').onclick = function () {
+      var n = this.dataset.tel, txt = papel === 'passageiro' ? 'Olá, sou o seu passageiro MOVAYAKO (viagem #' + t.trip_number + ').' : 'Olá, sou o seu parceiro MOVAYAKO (viagem #' + t.trip_number + ').';
+      openExternal('https://wa.me/' + phoneDigits(n) + '?text=' + encodeURIComponent(txt)); log('whatsapp');
+    };
+    // fotografia do parceiro (bucket privado; o servidor só deixa o passageiro desta viagem obter o URL)
+    var d = t.driver || {};
+    if (papel === 'passageiro' && d.photo_path) {
+      var c = CONTACT.ph[t.id] || (CONTACT.ph[t.id] = {});
+      if (!c.url && !c.busy && !(c.fail && Date.now() - c.fail < 60000)) {
+        c.busy = true;
+        API.sign('documentos-parceiros', d.photo_path, 1800).then(function (u) {
+          c.url = u; c.busy = false;
+          var a = $('#ctCard .avatar'); if (a) { var im = document.createElement('img'); im.className = 'avatar big'; im.id = 'dPhoto'; im.alt = 'Fotografia do parceiro'; im.src = u; a.replaceWith(im); }
+        }).catch(function () { c.busy = false; c.fail = Date.now(); });
+      }
+    }
+    if ($('#dPhoto')) $('#dPhoto').onclick = function () { modal('<img src="' + esc(this.src) + '" style="width:100%;border-radius:16px" alt="Fotografia do parceiro"><p class="center"><b>' + esc(d.name || '') + '</b></p>'); };
+  }
+};
+
+/* ================= 1.1.3: cofre de segurança =================
+ * Selfie do passageiro confidencial (o parceiro só vê «Passageiro verificado ✔»), selfies do parceiro (registo + diária),
+ * área da polícia (pesquisa com n.º de processo e motivo, ficha de viagem, PDF), registo de acessos, portão de versão,
+ * posição do parceiro ao vivo (~1 s, canal Realtime privado) e mensagens rápidas na viagem. */
+var RCV = function (k, d) { var r = LS.get('rcfg', null); return r && r[k] != null && r[k] !== '' ? r[k] : d; };
+var DIAS_SELFIE = 90;
+function dday(x) { var d = parseTs(x); if (!d) return '—'; d = new Date(d); return d.toLocaleDateString('pt-PT', { day: '2-digit', month: '2-digit', year: 'numeric', timeZone: TZ }); }
+
+/* ---------------- portão de versão ---------------- */
+var VGATE = {
+  url: function () { return RCV('actualizar_url', 'https://zanogey.github.io/movayako/'); },
+  modal: function () {
+    if ($('#vgModal')) return;
+    modal('<div id="vgModal"></div><h2>Actualize o MOVAYAKO</h2><p class="small">Para pedir viagens precisa da versão nova (selfie de segurança e mapa ao vivo).</p><button class="btn" id="vgGo">Baixar a versão nova</button><button class="btn ghost" id="vgNo" style="margin-top:8px">Agora não</button>', function (m) {
+      $('#vgGo', m).onclick = function () { openExternal(VGATE.url()); }; $('#vgNo', m).onclick = closeModal;
+    });
+  },
+  ping: function () {
+    if (!API.session || VGATE.done) return; VGATE.done = true;
+    API.rpcOpt('app_cliente_versao', { p_versao: VERSION, p_plataforma: IS_APK ? 'android' : IS_IOS ? 'iphone' : 'web' }, null).then(function (r) { if (r && r.actualizar) { VGATE.block = true; go('actualizar'); } }).catch(function () { VGATE.done = false; });
+  }
+};
+SCREENS.actualizar = function () {
+  app().innerHTML = '<div class="page" style="display:grid;place-items:center;padding:28px"><div class="center">' + logoHtml() +
+    '<h1 style="margin-top:22px">Actualize o MOVAYAKO</h1><p class="muted">Esta versão (' + esc(VERSION) + ') já não é suportada. A versão nova traz a selfie de segurança, o mapa ao vivo e as mensagens rápidas.</p>' +
+    '<button class="btn" id="vgGo" style="margin-top:14px">Baixar a versão nova</button><p class="tiny muted" style="margin-top:12px">' + esc(VGATE.url()) + '</p></div></div>';
+  $('#vgGo').onclick = function () { openExternal(VGATE.url()); };
+};
+(function () {
+  var ap = RCFG.apply;
+  RCFG.apply = function (c) { ap(c); if (c && c.versao_minima && vcmp(VERSION, c.versao_minima) < 0) { VGATE.block = true; if (S.screen !== 'actualizar') go('actualizar'); } };
+  var go0 = go;   // com a versão bloqueada, qualquer navegação mostra «Actualize» (excepto as definições do servidor)
+  go = function (s, o) { if (VGATE.block && s !== 'actualizar' && s !== 'definicoes') s = 'actualizar'; return go0(s, o); };
+  var em = errMsg;
+  errMsg = function (e) { var m = em(e); if (/Actualize o MOVAYAKO/i.test(m) || (e && e.body && e.body.hint === 'MV_ACTUALIZAR')) setTimeout(VGATE.modal, 0); return m; };
+  setTimeout(VGATE.ping, 2500); setInterval(VGATE.ping, 60e3);
+})();
+
+/* ---------------- avisos de privacidade ---------------- */
+var NOTICE = {
+  conta: '🛡️ <b>Segurança:</b> depois de o parceiro aceitar, a app pede uma selfie ao vivo. É <b>confidencial</b> — o parceiro não a vê. Fica guardada com os dados da viagem e só o gestor da MOVAYAKO e a polícia (numa investigação, com número de processo, nos termos da lei de Moçambique) a podem abrir. É apagada ao fim de ' + DIAS_SELFIE + ' dias, salvo queixa, SOS ou investigação.',
+  registo: '🛡️ <b>Segurança de todos:</b> no registo tira uma selfie ao vivo e, no primeiro «online» de cada dia, outra rápida (confirma que é o titular da conta). As selfies são <b>confidenciais</b>: só o gestor da MOVAYAKO e a polícia (numa investigação, com número de processo) as podem ver. As diárias são apagadas ao fim de ' + DIAS_SELFIE + ' dias, salvo queixa, SOS ou investigação.',
+  selfie: 'Porquê? Para a segurança de quem conduz e de quem viaja. <b>O parceiro não vê a foto</b> — só recebe «Passageiro verificado». Só o gestor e a polícia (em investigação) a podem abrir. Apagada ao fim de ' + DIAS_SELFIE + ' dias, salvo queixa, SOS ou investigação.'
+};
+
+/* ---------------- câmara ao vivo (sem galeria) ---------------- */
+SELFIE.cam = function (o) {   // o = {titulo, aviso, botao} → Promise<Blob jpeg>
+  return new Promise(function (resolve, reject) {
+    var md = navigator.mediaDevices;
+    if (!md || !md.getUserMedia) return reject(new Error('A câmara não está disponível aqui. Actualize a app MOVAYAKO ou abra-a no Chrome/Safari.'));
+    var blob = null;
+    modal('<h2>' + esc(o.titulo || 'Selfie de segurança') + '</h2><p class="small muted" style="margin-top:0">' + (o.aviso || '') + '</p>' +
+      '<div class="cam"><video id="sV" playsinline autoplay muted></video><img id="sI" class="hidden" alt="Pré-visualização da selfie"><div class="cam-msg" id="sM">A abrir a câmara da frente…</div><div class="cam-oval"></div></div>' +
+      '<p class="tiny muted center" style="margin:8px 0 0">📷 Só câmara ao vivo — não é possível escolher fotos da galeria.</p>' +
+      '<div class="row" style="margin-top:10px"><button class="btn ghost" id="sNo">Cancelar</button><button class="btn" id="sShot" disabled>📸 Tirar</button></div>', function (m) {
+      var v = $('#sV', m), img = $('#sI', m), shot = $('#sShot', m), no = $('#sNo', m), msg = $('#sM', m);
+      var cancel = function () { SELFIE.stop(); closeModal(); var e = new Error('cancelado'); e.cancelled = true; reject(e); };
+      no.onclick = function () { if (blob) { blob = null; img.classList.add('hidden'); v.classList.remove('hidden'); shot.textContent = '📸 Tirar'; no.textContent = 'Cancelar'; return; } cancel(); };
+      m.onclick = function (e) { if (e.target === m) cancel(); };
+      md.getUserMedia({ video: { facingMode: { ideal: 'user' }, width: { ideal: 720 }, height: { ideal: 960 } }, audio: false }).then(function (st) {
+        SELFIE.stream = st; v.srcObject = st; msg.textContent = 'Cara dentro do oval, com luz'; shot.disabled = false;
+      }, function (e) { msg.textContent = (e && e.name === 'NotAllowedError') ? 'Sem permissão para a câmara. Permita a câmara à MOVAYAKO nas definições do telemóvel e tente de novo.' : 'Não foi possível abrir a câmara da frente.'; });
+      shot.onclick = function () {
+        if (blob) { busy(shot, true); var b = blob; resolve({ blob: b, done: function () { SELFIE.stop(); closeModal(); }, fail: function (e) { busy(shot, false); toast(errMsg(e), true); } }); return; }
+        var w = v.videoWidth, h = v.videoHeight; if (!w || !h) return toast('A câmara ainda não está pronta.', true);
+        var k = Math.min(1, 720 / Math.max(w, h)), c = document.createElement('canvas'); c.width = Math.round(w * k); c.height = Math.round(h * k);
+        c.getContext('2d').drawImage(v, 0, 0, c.width, c.height);
+        c.toBlob(function (bb) {
+          if (!bb || bb.size < 4000) return toast('A foto ficou escura ou vazia. Tente de novo com mais luz.', true);
+          blob = bb; img.src = URL.createObjectURL(bb); img.classList.remove('hidden'); v.classList.add('hidden');
+          shot.textContent = '✅ ' + (o.botao || 'Usar esta'); no.textContent = '↺ Repetir';
+        }, 'image/jpeg', 0.82);
+      };
+    });
+  });
+};
+// passageiro: selfie da viagem (depois de o parceiro aceitar) → código de recolha
+SELFIE.take = function (t) {
+  return SELFIE.cam({ titulo: 'Selfie de segurança', aviso: NOTICE.selfie, botao: 'Usar e ver o código' }).then(function (r) {
+    var path = API.uid() + '/viagem-' + t.id + '-' + Date.now() + '.jpg';
+    return API.upload(path, r.blob, 'selfies-passageiros').then(function () { return API.rpc('app_selfie_registar', { p_trip_id: t.id, p_path: path }); })
+      .then(function () { r.done(); }, function (e) { r.fail(e); throw Object.assign(e, { cancelled: true }); });
+  });
+};
+SELFIE.tipHtml = function () { return '<p class="tiny muted" style="margin:10px 0 0">🛡️ Depois de o parceiro aceitar, tira uma selfie rápida para ver o código de recolha. É confidencial: o parceiro não a vê.</p>'; };
+SELFIE.pinBoxHtml = function () {
+  return '<div class="pin-box selfie-box" id="tSelfie"><span>📸 Selfie de segurança</span><small>Tire uma selfie ao vivo para ver o código de recolha.</small>' +
+    '<div class="priv-note">🔒 ' + NOTICE.selfie + '</div><button class="btn" id="bSelfie" style="margin-top:10px">Tirar selfie e ver o código</button></div>';
+};
+// parceiro: só «Passageiro verificado ✔» (sem foto)
+SELFIE.partnerHtml = function (t) {
+  if (['aceite', 'motorista_a_caminho', 'motorista_chegou'].indexOf(t.status) < 0) return '';
+  var c = SELFIE.part[t.id];
+  if (c && c.ok) return '<div class="verif ok" id="pVerif"><b>Passageiro verificado ✔</b><small>Selfie de segurança feita às ' + esc(String(dt(c.at)).split(' ').pop()) + '. É confidencial: guardada só para a MOVAYAKO e a polícia, em caso de investigação.</small></div>';
+  return '<div class="verif wait" id="pVerif"><b>⏳ A aguardar verificação do passageiro</b><small>O passageiro tira uma selfie confidencial antes de receber o código de recolha. Não peça para ver a foto — a app avisa quando estiver verificado.</small></div>';
+};
+SELFIE.partnerBind = function (t) {
+  if (['aceite', 'motorista_a_caminho', 'motorista_chegou'].indexOf(t.status) < 0) return;
+  var c = SELFIE.part[t.id] || (SELFIE.part[t.id] = {});
+  if (c.ok || c.busy || (c.tried && Date.now() - c.tried < 6000)) return;
+  c.busy = true; c.tried = Date.now();
+  API.rpcOpt('app_viagem_selfie', { p_trip_id: t.id }, null).then(function (r) {
+    if (r && (r.verificado || r.path)) { c.ok = true; c.at = r.tirada_em || new Date().toISOString(); if (S.screen === 'parceiro') dRender(); }
+  }).catch(function () {}).then(function () { c.busy = false; });
+};
+
+/* ---------------- selfies do parceiro (registo + diária) ---------------- */
+var PSELF = {
+  st: {},
+  COLOURS: ['Branco', 'Preto', 'Prata', 'Cinzento', 'Vermelho', 'Azul', 'Azul escuro', 'Verde', 'Amarelo', 'Laranja', 'Castanho', 'Bege', 'Dourado', 'Vinho', 'Roxo', 'Rosa'],
+  notice: function (k) { return '<div class="priv-note">' + NOTICE[k] + '</div>'; },
+  colourSelect: function (cur) {
+    var c = String(cur || ''), known = PSELF.COLOURS.some(function (x) { return x.toLowerCase() === c.toLowerCase(); });
+    return '<select id="vC"><option value="">Escolher…</option>' + PSELF.COLOURS.map(function (x) { return '<option ' + (x.toLowerCase() === c.toLowerCase() ? 'selected' : '') + '>' + x + '</option>'; }).join('') +
+      (c && !known ? '<option selected>' + esc(c) + '</option>' : '') + '</select>';
+  },
+  vehNote: function () { return '<p class="tiny muted" style="margin:8px 0 0">Marca, modelo, cor e matrícula são obrigatórios: o passageiro vê-os para confirmar o veículo antes de entrar.</p>'; },
+  load: function () { return API.rpcOpt('app_parceiro_selfie_estado', {}, { parceiro: false, semServidor: true }).then(function (r) { PSELF.st = r || {}; return PSELF.st; }); },
+  take: function (tipo) {
+    var aviso = tipo === 'registo' ? 'Selfie ao vivo do titular da conta (uma vez). ' + NOTICE.registo : 'Verificação diária (1.º online de hoje): confirma que é o titular da conta. Confidencial — só para o gestor e a polícia em investigação. Apagada ao fim de ' + DIAS_SELFIE + ' dias.';
+    return SELFIE.cam({ titulo: tipo === 'registo' ? 'Selfie de registo' : 'Verificação de hoje', aviso: aviso, botao: 'Usar esta' }).then(function (r) {
+      var path = API.uid() + '/' + tipo + '-' + Date.now() + '.jpg';
+      return API.upload(path, r.blob, 'selfies-parceiros').then(function () { return API.rpc('app_parceiro_selfie_registar', { p_tipo: tipo, p_path: path }); })
+        .then(function (st) { r.done(); PSELF.st = st || PSELF.st; return PSELF.st; }, function (e) { r.fail(e); e.cancelled = true; throw e; });
+    });
+  },
+  signupHtml: function () {
+    var ok = PSELF.st.registo;
+    return '<div class="card selfie-reg ' + (ok ? 'ok' : '') + '" id="regSelfie"><div class="row"><div class="ph">' + (ok ? '✅' : '📸') + '</div><div class="grow"><b>Selfie ao vivo ' + (ok ? '— feita' : '(obrigatória)') + '</b>' +
+      '<small>Câmara da frente, sem galeria. Confidencial: só o gestor e a polícia (em investigação).</small></div></div>' + (ok ? '' : '<button class="btn" id="bRegSelfie" style="margin-top:10px">Tirar selfie agora</button>') + '</div>';
+  },
+  signupBind: function () {
+    if (PSELF.st.parceiro === undefined && !PSELF.loading) { PSELF.loading = true; PSELF.load().then(function () { PSELF.loading = false; if (S.screen === 'registo') go('registo', { step: 4 }); }); }
+    if ($('#bRegSelfie')) $('#bRegSelfie').onclick = function () { PSELF.take('registo').then(function () { toast('Selfie guardada'); go('registo', { step: 4 }); }, function (e) { if (e && !e.cancelled) toast(errMsg(e), true); }); };
+  },
+  // antes de ficar online pela 1.ª vez no dia: selfie (e a de registo, uma vez, a quem ainda não a tem)
+  daily: function () {
+    var key = 'psf_' + new Date().toLocaleDateString('en-CA', { timeZone: TZ });
+    if (LS.get(key, false)) return Promise.resolve(true);
+    return PSELF.load().then(function (st) {
+      if (st.semServidor || !st.parceiro) return true;
+      if (st.hoje && st.registo) { LS.set(key, true); return true; }
+      var tipo = !st.registo ? 'registo' : 'diaria';
+      return new Promise(function (res) {
+        modal('<h2>' + (tipo === 'registo' ? '📸 Selfie de registo (uma vez)' : '📸 Verificação de hoje') + '</h2><p class="small">' + (tipo === 'registo' ? 'A MOVAYAKO passou a pedir uma selfie ao vivo a todos os parceiros. Só precisa de a tirar uma vez — e conta também como a verificação de hoje.' : 'No primeiro «online» de cada dia tira uma selfie rápida. Confirma que é o titular da conta (ninguém pode usar a sua conta).') + '</p>' +
+          PSELF.notice('registo') + '<div style="height:10px"></div><button class="btn" id="psGo">Tirar selfie</button><button class="btn ghost" id="psNo" style="margin-top:8px">Agora não (fico offline)</button>', function (m) {
+          $('#psNo', m).onclick = function () { closeModal(); res(false); };
+          $('#psGo', m).onclick = function () { closeModal(); PSELF.take(tipo).then(function () { LS.set(key, true); toast('Verificação feita. Bom trabalho!'); res(true); }, function (e) { if (e && !e.cancelled) toast(errMsg(e), true); res(false); }); };
+        });
+      });
+    }).catch(function () { return true; });
+  }
+};
+
+/* ---------------- Realtime: canal privado da viagem ---------------- */
+var LIVE = {
+  ws: null, ref: 0, chans: {}, hb: null, gap: 1000, lastRx: 0, lastTx: 0, trip: null, role: null, adm: {}, tok: null, status: 'off',
+  ms: function () { return Math.min(5000, Math.max(500, +RCV('posicao_ao_vivo_ms', 1000) || 1000)); },
+  fresh: function () { return Date.now() - LIVE.lastRx < 4000; },
+  url: function () { return CFG.supabaseUrl.replace(/^http/, 'ws') + '/realtime/v1/websocket?apikey=' + encodeURIComponent(CFG.supabaseAnonKey) + '&vsn=1.0.0'; },
+  raw: function (o) { if (LIVE.ws && LIVE.ws.readyState === 1) { LIVE.ws.send(JSON.stringify(o)); return true; } return false; },
+  connect: function () {
+    if (!window.WebSocket || !API.session || !CFG.supabaseUrl) return;
+    if (LIVE.ws && LIVE.ws.readyState <= 1) return;
+    var ws; try { ws = new WebSocket(LIVE.url()); } catch (e) { return; }
+    LIVE.ws = ws; LIVE.tok = API.session.access_token;
+    ws.onopen = function () {
+      clearInterval(LIVE.hb); LIVE.hb = setInterval(function () { LIVE.raw({ topic: 'phoenix', event: 'heartbeat', payload: {}, ref: String(++LIVE.ref) }); LIVE.token(); }, 25000);
+      Object.keys(LIVE.chans).forEach(LIVE.sendJoin);
+    };
+    ws.onmessage = function (ev) {
+      var m; try { m = JSON.parse(ev.data); } catch (e) { return; }
+      var tp = String(m.topic || '').replace(/^realtime:/, ''), ch = LIVE.chans[tp]; if (!ch) return;
+      if (m.event === 'phx_reply' && m.ref === ch.jref) { ch.joined = m.payload && m.payload.status === 'ok'; ch.err = ch.joined ? null : (m.payload && m.payload.response && m.payload.response.reason); LIVE.badge(); if (!ch.joined) setTimeout(function () { if (LIVE.chans[tp] && !LIVE.chans[tp].joined) LIVE.sendJoin(tp); }, 8000); return; }
+      if (m.event === 'phx_error' || m.event === 'phx_close') { ch.joined = false; LIVE.badge(); setTimeout(function () { if (LIVE.chans[tp]) LIVE.sendJoin(tp); }, 4000); return; }
+      if (m.event === 'broadcast' && m.payload) ch.on(m.payload.event, m.payload.payload || {});
+    };
+    ws.onclose = function () { clearInterval(LIVE.hb); LIVE.ws = null; Object.keys(LIVE.chans).forEach(function (k) { LIVE.chans[k].joined = false; }); LIVE.badge(); if (Object.keys(LIVE.chans).length) setTimeout(LIVE.connect, 3000); };
+    ws.onerror = function () {};
+  },
+  token: function () {   // a sessão renova-se de hora a hora: o canal recebe o token novo
+    if (!API.session || API.session.access_token === LIVE.tok) return; LIVE.tok = API.session.access_token;
+    Object.keys(LIVE.chans).forEach(function (t) { LIVE.raw({ topic: 'realtime:' + t, event: 'access_token', payload: { access_token: LIVE.tok }, ref: String(++LIVE.ref) }); });
+  },
+  sendJoin: function (topic) {
+    var ch = LIVE.chans[topic]; if (!ch || !API.session) return;
+    ch.jref = String(++LIVE.ref);
+    LIVE.raw({ topic: 'realtime:' + topic, event: 'phx_join', payload: { config: { broadcast: { self: false, ack: false }, presence: { key: '' }, private: true }, access_token: API.session.access_token }, ref: ch.jref, join_ref: ch.jref });
+  },
+  join: function (topic, on) { if (LIVE.chans[topic]) { LIVE.chans[topic].on = on; return; } LIVE.chans[topic] = { on: on, joined: false }; LIVE.connect(); if (LIVE.ws && LIVE.ws.readyState === 1) LIVE.sendJoin(topic); },
+  part: function (topic) {
+    var ch = LIVE.chans[topic]; if (!ch) return; delete LIVE.chans[topic];
+    LIVE.raw({ topic: 'realtime:' + topic, event: 'phx_leave', payload: {}, ref: String(++LIVE.ref) });
+    if (!Object.keys(LIVE.chans).length && LIVE.ws) { try { LIVE.ws.close(); } catch (e) {} LIVE.ws = null; }
+  },
+  ACT: ['aceite', 'motorista_a_caminho', 'motorista_chegou', 'passageiro_recolhido', 'em_andamento'],
+  follow: function (t, role) {
+    if (!t || LIVE.ACT.indexOf(t.status) < 0) { if (LIVE.trip === (t && t.id)) LIVE.leave(); return; }
+    if (LIVE.trip && LIVE.trip !== t.id) LIVE.leave();
+    LIVE.trip = t.id; LIVE.role = role;
+    LIVE.join('mv-viagem:' + t.id, function (ev, p) {
+      if (ev === 'pos' && role === 'passageiro') {
+        var now = Date.now(); if (LIVE.lastRx) LIVE.gap = Math.min(3000, Math.max(400, now - LIVE.lastRx)); LIVE.lastRx = now;
+        if (S.onLivePos) S.onLivePos(p); LIVE.badge();
+      } else if (ev === 'msg') MSG.incoming(t.id, p);
+    });
+    if (role === 'motorista') {
+      clearInterval(LIVE.txT);
+      LIVE.txT = setInterval(function () { if (S.me && Date.now() - LIVE.lastTx > Math.max(1500, LIVE.ms() * 2)) LIVE.sendPos(S.me, true); }, 1000);   // mesmo parado: posição a cada ~2 s
+    }
+    LIVE.badge();
+  },
+  leave: function () { if (LIVE.trip) LIVE.part('mv-viagem:' + LIVE.trip); LIVE.trip = null; clearInterval(LIVE.txT); LIVE.lastRx = 0; LIVE.badge(); },
+  sendPos: function (me, force) {
+    if (!me || LIVE.role !== 'motorista' || !LIVE.trip) return;
+    var ch = LIVE.chans['mv-viagem:' + LIVE.trip]; if (!ch || !ch.joined) return;
+    if (!force && Date.now() - LIVE.lastTx < LIVE.ms()) return;
+    LIVE.lastTx = Date.now();
+    LIVE.raw({ topic: 'realtime:mv-viagem:' + LIVE.trip, event: 'broadcast', ref: String(++LIVE.ref), join_ref: ch.jref,
+      payload: { type: 'broadcast', event: 'pos', payload: { lat: +(+me.lat).toFixed(6), lon: +(+me.lon).toFixed(6), h: me.heading != null && !isNaN(me.heading) ? Math.round(me.heading) : null, v: me.speed != null ? Math.round(me.speed * 3.6) : null, t: Date.now() } } });
+  },
+  badge: function () {
+    var el = $('#liveBadge'), host = $('.fl-top');
+    var ch = LIVE.trip && LIVE.chans['mv-viagem:' + LIVE.trip], on = !!(ch && ch.joined) && (LIVE.role === 'motorista' || LIVE.fresh());
+    if (!host || !LIVE.trip || (S.screen !== 'viagem' && S.screen !== 'parceiro')) { if (el) el.remove(); return; }
+    if (!el) { el = document.createElement('div'); el.id = 'liveBadge'; el.className = 'live-badge'; host.insertBefore(el, host.querySelector('.grow') || null); }
+    el.className = 'live-badge' + (on ? ' on' : '');
+    el.innerHTML = '<i></i>' + (on ? (LIVE.role === 'motorista' ? 'A partilhar ao vivo' : 'Ao vivo') : 'A cada 3 s');
+  },
+  // mapa da administração: segue ao vivo cada viagem em curso
+  adminSync: function (list) {
+    var want = {};
+    (list || []).forEach(function (x) { if (x.viagem_id) want[x.id] = x; });
+    Object.keys(LIVE.adm).forEach(function (did) { if (!want[did]) { LIVE.part('mv-viagem:' + LIVE.adm[did].trip); delete LIVE.adm[did]; } });
+    Object.keys(want).forEach(function (did) {
+      var x = want[did];
+      if (LIVE.adm[did]) { LIVE.adm[did].x = x; return; }
+      var a = LIVE.adm[did] = { trip: x.viagem_id, x: x, pos: null, from: null, to: null, t0: 0, h: x.rumo || 0, gap: 1000, last: 0 };
+      LIVE.join('mv-viagem:' + x.viagem_id, function (ev, p) {
+        if (ev !== 'pos' || S.screen !== 'admin') return;
+        var q = { lat: +p.lat, lon: +p.lon }, now = Date.now(); if (a.last) a.gap = Math.min(3000, Math.max(400, now - a.last)); a.last = now;
+        if (!a.pos) a.pos = q;
+        a.h = haversine(a.pos, q) > 3 ? bearing(a.pos, q) : (p.h != null ? +p.h : a.h);
+        a.from = a.pos; a.to = q; a.t0 = performance.now();
+      });
+    });
+    if (!LIVE.admRaf && Object.keys(LIVE.adm).length) {
+      var loop = function () {
+        if (S.screen !== 'admin' || !Object.keys(LIVE.adm).length) { LIVE.admRaf = null; return; }
+        Object.keys(LIVE.adm).forEach(function (did) {
+          var a = LIVE.adm[did]; if (!a.to) return;
+          var t = Math.min(1, (performance.now() - a.t0) / a.gap);
+          a.pos = { lat: a.from.lat + (a.to.lat - a.from.lat) * t, lon: a.from.lon + (a.to.lon - a.from.lon) * t };
+          MAPV.marker('o-' + did, a.pos, VEH.html(a.x.categoria, a.x.cor, a.x.matricula), { rotIn: a.h });
+        });
+        LIVE.admRaf = requestAnimationFrame(loop);
+      };
+      LIVE.admRaf = requestAnimationFrame(loop);
+    }
+  },
+  adminStop: function () { Object.keys(LIVE.adm).forEach(function (did) { LIVE.part('mv-viagem:' + LIVE.adm[did].trip); }); LIVE.adm = {}; }
+};
+
+/* ---------------- mensagens rápidas ---------------- */
+var MSG = {
+  list: {}, last: {}, polled: {},
+  CODES: { passageiro: [['onde_esta', 'Onde está?'], ['a_espera', 'Estou à espera no local'], ['ja_vou', 'Já vou, 2 minutos'], ['roupa', 'Estou à beira da estrada, faça sinal'], ['ok', 'Está bem 👍']],
+           motorista: [['a_chegar', 'Estou a chegar'], ['no_local', 'Estou no local de recolha'], ['transito', 'Há trânsito, chego um pouco atrasado'], ['nao_encontro', 'Não o encontro. Onde está?'], ['ok', 'Está bem 👍']] },
+  html: function (t, role) {
+    if (LIVE.ACT.indexOf(t.status) < 0) return '';
+    var l = (MSG.list[t.id] || []).slice(-3), other = role === 'passageiro' ? 'Parceiro' : 'Passageiro';
+    return '<div class="qmsg" id="qMsg"><div class="qmsg-h">💬 Mensagens rápidas <small>guardadas com a viagem</small></div>' +
+      (l.length ? '<div class="qmsg-l" id="qList">' + l.map(function (m) { var mine = m.de === role; return '<div class="qm ' + (mine ? 'me' : '') + '"><span>' + esc(mine ? 'Eu' : other) + ' · ' + esc(String(dt(m.em)).split(' ').pop()) + '</span>' + esc(m.texto) + '</div>'; }).join('') + '</div>' : '') +
+      '<div class="qmsg-b">' + MSG.CODES[role].map(function (c) { return '<button class="chip" data-qm="' + c[0] + '">' + esc(c[1]) + '</button>'; }).join('') + '</div></div>';
+  },
+  bind: function (t, role) {
+    $$('[data-qm]').forEach(function (b) {
+      b.onclick = function () {
+        b.disabled = true;
+        API.rpc('app_viagem_msg', { p_trip_id: t.id, p_codigo: b.dataset.qm }).then(function (m) { MSG.add(t.id, m); toast('Enviado: ' + m.texto); MSG.redraw(); })
+          .catch(function (e) { toast(errMsg(e), true); }).then(function () { b.disabled = false; });
+      };
+    });
+    // sem canal ao vivo, vai buscar a cada ~4 s; com canal, a cada 15 s (segurança)
+    var ch = LIVE.chans['mv-viagem:' + t.id], every = ch && ch.joined ? 15000 : 4000;
+    if (LIVE.ACT.indexOf(t.status) >= 0 && Date.now() - (MSG.polled[t.id] || 0) > every) {
+      MSG.polled[t.id] = Date.now(); MSG.role = role;
+      API.rpcOpt('app_viagem_msgs', { p_trip_id: t.id, p_depois: MSG.last[t.id] || 0 }, []).then(function (l) { (l || []).forEach(function (m) { MSG.incoming(t.id, m, role); }); }).catch(function () {});
+    }
+  },
+  add: function (tid, m) {
+    var l = MSG.list[tid] || (MSG.list[tid] = []);
+    if (l.some(function (x) { return x.id === m.id; })) return false;
+    l.push(m); l.sort(function (a, b) { return a.id - b.id; }); MSG.last[tid] = Math.max(MSG.last[tid] || 0, m.id); return true;
+  },
+  incoming: function (tid, m, role) {
+    role = role || LIVE.role || MSG.role;
+    if (!MSG.add(tid, m)) return;
+    if (m.de !== role) {
+      try { if (navigator.vibrate) navigator.vibrate([120, 80, 120]); } catch (e) {}
+      toast('💬 ' + (m.de === 'motorista' ? 'Parceiro' : 'Passageiro') + ': ' + m.texto);
+    }
+    MSG.redraw();
+  },
+  redraw: function () { if (S.screen === 'parceiro' && typeof dRender === 'function') dRender(); else if (S.screen === 'viagem' && $('#qMsg') && S.trip) { var t = S.trip, el = $('#qMsg'), d = document.createElement('div'); d.innerHTML = MSG.html(t, 'passageiro'); if (d.firstChild) { el.replaceWith(d.firstChild); MSG.bind(t, 'passageiro'); } } }
+};
+
+/* ---------------- entrada escondida: administração ou polícia ---------------- */
+SCREENS.entrada = function () {
+  var back = function () { if (API.session && S.role) boot(); else go('escolha'); };
+  if (!API.session) return go('admin');
+  page('', back, '<div class="center" style="padding:40px"><div class="spinner dk"></div></div>');
+  Promise.all([API.rpcOpt('app_admin_estado', {}, { admin: false }).catch(function () { return { admin: false }; }), API.rpcOpt('app_policia_estado', {}, { policia: false }).catch(function () { return { policia: false }; })]).then(function (r) {
+    if (S.screen !== 'entrada') return;
+    if (r[0] && r[0].admin) return go('admin');
+    if (r[1] && r[1].policia) return go('policia');
+    page('', back, '<div class="card"><h2>Sem acesso</h2><p class="muted">Esta área não está disponível para esta conta.</p></div>');
+  });
+};
+
+/* ---------------- polícia ---------------- */
+var POL = {
+  token: null, info: null,
+  rpc: function (fn, args) {
+    return API.rpc(fn, args).catch(function (e) {
+      if (/Sessão da polícia expirada|desactivada pelo gestor|acesso desta conta terminou/i.test(e.message || '') || (e.body && e.body.hint === 'MVPOL_SESSAO')) { POL.token = null; toast(errMsg(e), true); go('policia'); }
+      throw e;
+    });
+  }
+};
+SCREENS.policia = function () {
+  var back = function () { POL.token = null; if (API.session && S.role) boot(); else go('escolha'); };
+  if (!API.session) return go('admin');
+  if (POL.token) return SCREENS.policiaPainel();
+  page('', back, '<div class="center" style="padding:40px"><div class="spinner dk"></div></div>');
+  API.rpc('app_policia_estado').then(function (st) {
+    if (S.screen !== 'policia') return;
+    POL.info = st;
+    if (!st || !st.policia) return page('', back, '<div class="card"><h2>Sem acesso</h2><p class="muted">Esta área não está disponível para esta conta.</p></div>');
+    if (!st.activo) return page('Polícia', back, '<div class="card"><h2>👮 Acesso indisponível</h2><p class="muted">' + (st.desactivado ? 'Esta conta foi desactivada pelo gestor da MOVAYAKO.' : 'O acesso terminou em ' + esc(dday(st.valido_ate)) + '. Peça renovação ao gestor da MOVAYAKO.') + '</p></div>');
+    var head = '<div class="card pol-head"><div class="pol-badge">👮</div><div><b>' + esc(st.patente + ' ' + st.nome) + '</b><small>' + esc(st.unidade) + ' · acesso até ' + esc(dday(st.valido_ate)) + '</small></div></div>';
+    if (!st.codigo_definido) {
+      page('Polícia', back, head + '<div class="card"><h2>Defina o seu código</h2><p class="small muted">Primeira vez: escolha um código pessoal (6 a 32 caracteres). Só esta conta o pode usar; a MOVAYAKO não o consegue ver nem recuperar (o gestor pode repô-lo).</p>' +
+        '<label>Código novo</label><input id="c1" type="password" autocomplete="new-password"><label>Repita o código</label><input id="c2" type="password" autocomplete="new-password"><div style="height:14px"></div><button class="btn" id="cGo">Guardar código</button></div>');
+      $('#cGo').onclick = function () {
+        var b = this, a = $('#c1').value, c = $('#c2').value;
+        if (a.length < 6) return toast('O código tem de ter pelo menos 6 caracteres.', true);
+        if (a !== c) return toast('Os dois códigos não são iguais.', true);
+        busy(b, true); API.rpc('app_policia_definir_codigo', { p_codigo: a }).then(function (r) { POL.token = r.token; go('policia'); }).catch(function (e) { busy(b, false); toast(errMsg(e), true); });
+      };
+      return;
+    }
+    page('Polícia', back, head + '<div class="card"><h2>Código da polícia</h2>' + (st.bloqueado_ate ? '<p class="pill red">Bloqueado até ' + esc(dt(st.bloqueado_ate)) + '</p>' : '') +
+      '<label>Código</label><input id="cA" type="password" autocomplete="current-password"><div style="height:14px"></div><button class="btn" id="cGo">Entrar</button><p class="tiny muted">5 tentativas erradas bloqueiam durante 15 minutos. Cada entrada fica registada.</p></div>');
+    $('#cGo').onclick = function () {
+      var b = this; busy(b, true);
+      API.rpc('app_policia_entrar', { p_codigo: $('#cA').value }).then(function (r) {
+        busy(b, false);
+        if (r && r.ok) { POL.token = r.token; go('policia'); return; }
+        toast((r && r.mensagem) || 'Código errado.' + (r && r.restantes != null ? ' Restam ' + r.restantes + '.' : ''), true); $('#cA').value = '';
+      }).catch(function (e) { busy(b, false); toast(errMsg(e), true); });
+    };
+  }).catch(function (e) { page('', back, '<div class="card"><h2>Sem ligação</h2><p class="muted">' + esc(errMsg(e)) + '</p></div>'); });
+};
+SCREENS.policiaPainel = function () {
+  S.screen = 'policia';
+  var st = POL.info || {};
+  var body = page('👮 Polícia · Cofre MOVAYAKO', function () { API.rpc('app_policia_sair', { p_token: POL.token }).catch(function () {}); POL.token = null; if (API.session && S.role) boot(); else go('escolha'); },
+    '<div class="card pol-head"><div class="pol-badge">👮</div><div><b>' + esc((st.patente || '') + ' ' + (st.nome || '')) + '</b><small>' + esc(st.unidade || '') + ' · acesso até ' + esc(dday(st.valido_ate)) + '</small></div></div>' +
+    '<div class="priv-note">🔒 Cada pesquisa e cada ficha aberta exigem o <b>número do processo</b> e o <b>motivo</b>, e ficam registadas (quem, quando, o quê). O gestor da MOVAYAKO vê este registo; não pode ser apagado.</div><div id="cfBody"></div>' +
+    '<button class="btn line sm" id="polOut" style="margin-top:16px">Sair da área da polícia</button>');
+  $('#polOut').onclick = function () { API.rpc('app_policia_sair', { p_token: POL.token }).catch(function () {}); POL.token = null; if (API.session && S.role) boot(); else go('escolha'); };
+  COFRE.screen($('#cfBody'), 'policia');
+};
+
+/* ---------------- cofre: pesquisa + ficha (polícia e gestor) ---------------- */
+var COFRE = {
+  f: { processo: '', motivo: '', matricula: '', telefone: '', nome: '', numero: '', desde: '', ate: '', zona: null, raio: '800' }, res: null,
+  tok: function (papel) { return papel === 'policia' ? POL.token : ADM.token; },
+  call: function (papel, fn, extra) {
+    var a = Object.assign({ p_papel: papel, p_token: COFRE.tok(papel), p_processo: COFRE.f.processo || null, p_motivo: COFRE.f.motivo || '' }, extra || {});
+    return (papel === 'policia' ? POL.rpc : function (f, x) { return API.rpc(f, x).catch(function (e) { if (/Sessão de administração expirada/i.test(e.message || '')) { ADM.token = null; go('admin'); } throw e; }); })(fn, a);
+  },
+  screen: function (body, papel) {
+    var F = COFRE.f, pol = papel === 'policia';
+    body.innerHTML = '<div class="card"><h3>' + (pol ? 'Investigação' : 'Consulta do cofre') + '</h3>' +
+      '<label>N.º do processo / caso' + (pol ? '' : ' (se houver)') + '</label><input id="cfP" value="' + esc(F.processo) + '" placeholder="Ex.: PIC-123/2026">' +
+      '<label>Motivo da consulta</label><input id="cfM" value="' + esc(F.motivo) + '" placeholder="Ex.: roubo a parceiro na EN6, 24/12"></div>' +
+      '<div class="card"><h3>Procurar viagens</h3><div class="row"><div><label>Matrícula</label><input id="cfMat" style="text-transform:uppercase" value="' + esc(F.matricula) + '" placeholder="AQA 104 MC"></div><div><label>Telefone</label><input id="cfTel" inputmode="tel" value="' + esc(F.telefone) + '" placeholder="84 000 0102"></div></div>' +
+      '<div class="row"><div><label>Nome (passageiro ou parceiro)</label><input id="cfNome" value="' + esc(F.nome) + '"></div><div style="flex:0 0 96px"><label>Viagem n.º</label><input id="cfNum" inputmode="numeric" value="' + esc(F.numero) + '"></div></div>' +
+      '<div class="row"><div><label>Desde</label><input id="cfDe" type="datetime-local" value="' + esc(F.desde) + '"></div><div><label>Até</label><input id="cfAte" type="datetime-local" value="' + esc(F.ate) + '"></div></div>' +
+      '<label>Zona (bairro, rua, lugar)</label><div class="row"><input id="cfZona" value="' + esc(F.zona ? F.zona.name : '') + '" placeholder="Ex.: Praça dos Heróis"><select id="cfRaio" style="flex:0 0 96px">' + [['300', '300 m'], ['800', '800 m'], ['2000', '2 km'], ['5000', '5 km']].map(function (r) { return '<option value="' + r[0] + '" ' + (F.raio === r[0] ? 'selected' : '') + '>' + r[1] + '</option>'; }).join('') + '</select></div><div id="cfZl" class="cf-zl"></div>' +
+      '<div style="height:12px"></div><button class="btn" id="cfGo">🔎 Pesquisar</button></div><div id="cfRes"></div>';
+    var read = function () {
+      F.processo = $('#cfP').value.trim(); F.motivo = $('#cfM').value.trim(); F.matricula = $('#cfMat').value.trim(); F.telefone = $('#cfTel').value.trim();
+      F.nome = $('#cfNome').value.trim(); F.numero = $('#cfNum').value.trim(); F.desde = $('#cfDe').value; F.ate = $('#cfAte').value; F.raio = $('#cfRaio').value;
+      if (!$('#cfZona').value.trim()) F.zona = null;
+    };
+    var zt; $('#cfZona').oninput = function () {
+      var q = this.value.trim(); clearTimeout(zt); F.zona = null;
+      zt = setTimeout(function () { var l = q.length >= 3 ? LUG.search(q, null) : []; $('#cfZl').innerHTML = l.slice(0, 5).map(function (x, i) { return '<button class="chip" data-z="' + i + '">' + esc(x.name) + '</button>'; }).join('');
+        $$('[data-z]').forEach(function (b) { b.onclick = function () { F.zona = l[+b.dataset.z]; $('#cfZona').value = F.zona.name; $('#cfZl').innerHTML = ''; }; }); }, 250);
+    };
+    var iso = function (v) { return v ? new Date(v + ':00+02:00').toISOString() : null; };
+    $('#cfGo').onclick = function () {
+      read();
+      if (pol && F.processo.length < 3) return toast('Indique o número do processo / caso.', true);
+      if (F.motivo.length < 10) return toast('Indique o motivo da consulta (mínimo 10 caracteres).', true);
+      var fl = { matricula: F.matricula, telefone: F.telefone, nome: F.nome, numero: F.numero, desde: iso(F.desde), ate: iso(F.ate) };
+      if (F.zona) { fl.lat = F.zona.lat; fl.lon = F.zona.lon; fl.raio_m = +F.raio; }
+      var b = this; busy(b, true);
+      COFRE.call(papel, 'app_cofre_procurar', { p_filtros: fl }).then(function (r) { busy(b, false); COFRE.res = r; COFRE.list(papel); }).catch(function (e) { busy(b, false); toast(errMsg(e), true); });
+    };
+    if (COFRE.res) COFRE.list(papel);
+  },
+  list: function (papel) {
+    var r = COFRE.res || { itens: [] }, el = $('#cfRes'); if (!el) return;
+    el.innerHTML = '<p class="tiny muted">' + r.total + ' viagem(ns)' + (r.total >= r.limite ? ' (mostradas as ' + r.limite + ' mais recentes — refine a pesquisa)' : '') + ' · pesquisa registada</p>' + r.itens.map(function (x, i) {
+      return '<button class="card cf-row" data-cf="' + i + '"><div class="row"><b class="grow">#' + esc(x.numero) + ' · ' + esc(String(dt(x.pedida_em))) + '</b>' + ADM.pill0(x.estado) + '</div>' +
+        '<div class="small"><span class="plate sm">' + esc(x.matricula || '—') + '</span> ' + VEH.swatch(x.categoria, x.cor) + esc([x.veiculo, x.cor].filter(Boolean).join(' · ')) + '</div>' +
+        '<div class="small muted">🙋 ' + esc(x.passageiro || '') + ' ' + esc(x.passageiro_tel || '') + '<br>🚗 ' + esc(x.parceiro || '—') + ' ' + esc(x.parceiro_tel || '') + '</div>' +
+        '<div class="small muted">🟢 ' + esc(x.recolha || '—') + ' → 🟥 ' + esc(x.destino || '—') + '</div>' +
+        '<div class="cf-tags">' + (x.selfie ? '<span>📸 selfie</span>' : '') + (x.sos ? '<span class="red">🆘 SOS ' + x.sos + '</span>' : '') + (x.reclamacoes ? '<span class="y">⚠️ ' + x.reclamacoes + ' reclamação(ões)</span>' : '') + (x.preservada ? '<span>🔒 preservada</span>' : '') + '</div></button>';
+    }).join('');
+    $$('[data-cf]').forEach(function (b) { b.onclick = function () { go('ficha', { id: r.itens[+b.dataset.cf].id, papel: papel }); }; });
+  }
+};
+var TEMPOS = [['pedida', 'Pedida'], ['aceite', 'Aceite'], ['a_caminho', 'A caminho'], ['chegou', 'Parceiro chegou'], ['inicio', 'Início'], ['fim', 'Fim'], ['cancelada', 'Cancelada']];
+SCREENS.ficha = function (o) {
+  o = o || S.fichaO || {}; S.fichaO = o;
+  var papel = o.papel || 'policia', back = function () { S.ficha = null; if (papel === 'policia') go('policia'); else { ADM.tab = 'cofre'; go('admin'); } };
+  var pg = page('Ficha de viagem', back, '<div class="center" style="padding:40px"><div class="spinner dk"></div></div>');
+  COFRE.call(papel, 'app_cofre_ficha', { p_trip_id: o.id }).then(function (f) {
+    if (S.screen !== 'ficha') return;
+    S.ficha = f; S.fichaFotos = {};
+    var P = f.passageiro || {}, D = f.parceiro || {}, V = f.veiculo || {}, T = f.tempos || {};
+    var kv = function (k, v) { return v == null || v === '' ? '' : '<div class="kv"><span>' + esc(k) + '</span><span>' + v + '</span></div>'; };
+    var foto = function (id, x, lbl) {
+      if (!x) return '<div class="cf-foto none"><div class="ph">—</div><small>' + esc(lbl) + ': sem selfie</small></div>';
+      if (x.apagada_em) return '<div class="cf-foto none"><div class="ph">🗑️</div><small>' + esc(lbl) + ': apagada (' + esc(dday(x.apagada_em)) + ', prazo)</small></div>';
+      return '<div class="cf-foto" id="' + id + '"><button class="ph" data-foto="' + id + '">🔒<span>Abrir</span></button><small>' + esc(lbl) + ' · ' + esc(dt(x.tirada_em)) + '</small></div>';
+    };
+    var fotosP = f.selfies_parceiro || [];
+    pg.innerHTML = '<div id="fichaPrint">' +
+      '<div class="card cf-head"><div class="row"><div class="grow"><h2 style="margin:0">Viagem #' + esc(f.numero) + '</h2><div class="small muted">' + esc(TRIP_STATUS[f.estado] || f.estado) + ' · ' + esc((CAT[f.categoria] || {}).nome || '') + ' · ' + mzn(f.preco) + ' · ' + esc(PAY[f.pagamento] || f.pagamento || '') + '</div></div>' + (f.preservada ? '<span class="pill">🔒 preservada</span>' : '') + '</div>' +
+      '<div class="tiny muted" style="margin-top:6px">Processo: <b>' + esc(COFRE.f.processo || '—') + '</b> · Motivo: ' + esc(COFRE.f.motivo) + ' · Gerada ' + esc(dt(f.gerada_em)) + ' · Acessos registados a esta viagem: ' + esc(f.acessos_anteriores) + '</div></div>' +
+      '<div class="card"><h3>Selfies (confidencial)</h3><div class="cf-fotos">' + foto('fP', f.selfie_passageiro, 'Passageiro') + fotosP.map(function (x, i) { return foto('fD' + i, x, 'Parceiro · ' + (x.tipo === 'registo' ? 'registo' : 'dia da viagem')); }).join('') + (fotosP.length ? '' : foto('fD', null, 'Parceiro')) + '</div><p class="tiny muted">Cada foto aberta fica registada (quem, quando, processo).</p></div>' +
+      '<div class="card"><h3>🙋 Passageiro</h3>' + kv('Nome', esc(P.nome)) + kv('Telefone', '<b>' + esc(P.telefone) + '</b>') + kv('Conta criada', esc(dt(P.conta_criada))) + kv('Viagens', esc(P.viagens)) + kv('Avaliação', P.avaliacao ? esc(Number(P.avaliacao).toFixed(1)) + ' ★ (' + esc(P.avaliacoes) + ')' : '—') + '</div>' +
+      '<div class="card"><h3>🚗 Parceiro e veículo</h3>' + (f.parceiro ? kv('Nome', esc(D.nome)) + kv('Telefone', '<b>' + esc(D.telefone) + '</b>') + kv('BI', esc(D.bi)) + kv('Carta', esc(D.carta)) + kv('Estado', esc(D.estado)) : '<p class="muted small">Nenhum parceiro aceitou.</p>') +
+        (f.veiculo ? kv('Matrícula', '<span class="plate">' + esc(V.matricula) + '</span>') + kv('Veículo', esc([V.marca, V.modelo, V.ano].filter(Boolean).join(' '))) + kv('Cor', VEH.swatch(V.categoria, V.cor) + esc(V.cor || '—')) : '') + '</div>' +
+      '<div class="card"><h3>📍 Percurso</h3>' + kv('Recolha', esc((f.recolha || {}).morada) + ' <small class="muted">(' + esc(COFRE.ll(f.recolha)) + ')</small>') + kv('Destino', esc((f.destino || {}).morada) + ' <small class="muted">(' + esc(COFRE.ll(f.destino)) + ')</small>') +
+        '<div id="fMap" class="cf-map"></div><p class="tiny muted">' + esc(f.percurso_pontos) + ' posição(ões) GPS gravadas' + (f.percurso_pontos ? ' · linha vermelha = percurso real' : '') + '</p>' +
+        TEMPOS.map(function (x) { return kv(x[1], T[x[0]] ? esc(dt(T[x[0]])) : ''); }).join('') + (f.cancelada_por ? kv('Cancelada por', esc(f.cancelada_por) + (f.cancelamento_motivo ? ' — ' + esc(f.cancelamento_motivo) : '')) : '') + '</div>' +
+      COFRE.sec('🆘 SOS', f.sos, function (s) { return '<b>' + esc(dt(s.em)) + '</b> · ' + esc(s.por) + ' · ' + esc(s.estado) + (s.mensagem ? '<br>' + esc(s.mensagem) : '') + '<br><small>' + esc(COFRE.ll(s)) + ' · ' + (s.posicoes || []).length + ' posição(ões) depois do alerta</small>'; }) +
+      COFRE.sec('⚠️ Reclamações', f.reclamacoes, function (c) { return '<b>#' + esc(c.numero) + '</b> · ' + esc(dt(c.em)) + ' · ' + esc(c.categoria) + ' · ' + esc(c.estado) + '<br>' + esc(c.descricao || ''); }) +
+      COFRE.sec('🚨 Incidentes', f.incidentes, function (c) { return '<b>#' + esc(c.numero) + '</b> · ' + esc(c.tipo) + ' · ' + esc(c.gravidade) + ' · ' + esc(dt(c.em)) + (c.ref_policia ? ' · ref. ' + esc(c.ref_policia) : '') + '<br>' + esc(c.descricao || ''); }) +
+      COFRE.sec('💬 Mensagens na viagem', f.mensagens, function (m) { return esc(String(dt(m.em)).split(' ').pop()) + ' · <b>' + esc(m.de === 'motorista' ? 'Parceiro' : 'Passageiro') + '</b>: ' + esc(m.texto); }) +
+      COFRE.sec('📞 Contactos usados', f.contactos, function (c) { return esc(dt(c.em)) + ' · ' + esc(c.quem) + ' · ' + esc(c.canal); }) +
+      COFRE.sec('★ Avaliações', f.avaliacoes, function (a) { return esc(a.de) + ': ' + esc(a.nota) + ' ★ ' + esc(a.comentario || ''); }) +
+      '</div>' +
+      '<div class="card"><h3>Preservar para investigação</h3><p class="small muted">' + (f.preservada ? 'Preservada em ' + esc(dt(f.preservada.em)) + ' (' + esc(f.preservada.papel) + (f.preservada.processo ? ', ' + esc(f.preservada.processo) : '') + '): selfies e dados não são apagados aos ' + DIAS_SELFIE + ' dias.' : 'Sem preservação, as selfies são apagadas ao fim de ' + DIAS_SELFIE + ' dias (excepto com queixa, SOS ou incidente).') + '</p>' +
+        (!f.preservada ? '<button class="btn" id="fPres">🔒 Preservar para investigação</button>' : papel === 'admin' ? '<button class="btn line" id="fUnpres">Retirar preservação</button>' : '') + '</div>' +
+      '<div class="row" style="margin-top:6px"><button class="btn" id="fPdf">⬇️ Exportar PDF</button><button class="btn ghost" id="fPrint">🖨️ Imprimir</button></div><button class="btn ghost sm" id="fTxt" style="margin-top:8px">Partilhar resumo (texto)</button>';
+    COFRE.map(f);
+    $$('[data-foto]').forEach(function (b) { b.onclick = function () { COFRE.foto(papel, f, b.dataset.foto); }; });
+    if ($('#fPres')) $('#fPres').onclick = function () { var b = this; busy(b, true); COFRE.call(papel, 'app_cofre_preservar', { p_trip_id: f.id, p_preservar: true }).then(function () { toast('Viagem preservada'); go('ficha', o); }).catch(function (e) { busy(b, false); toast(errMsg(e), true); }); };
+    if ($('#fUnpres')) $('#fUnpres').onclick = function () { var b = this; busy(b, true); COFRE.call(papel, 'app_cofre_preservar', { p_trip_id: f.id, p_preservar: false }).then(function () { toast('Preservação retirada'); go('ficha', o); }).catch(function (e) { busy(b, false); toast(errMsg(e), true); }); };
+    $('#fPdf').onclick = function () { PDFX.export(f); };
+    $('#fPrint').onclick = function () { if (IS_APK) return toast('No APK use «Exportar PDF» ou abra a app no Chrome para imprimir.', true); window.print(); };
+    $('#fTxt').onclick = function () { shareText(PDFX.text(f)); };
+  }).catch(function (e) { pg.innerHTML = '<div class="card"><p class="muted">' + esc(errMsg(e)) + '</p></div>'; });
+};
+COFRE.ll = function (p) { return p && p.lat != null ? (+p.lat).toFixed(5) + ', ' + (+p.lon).toFixed(5) : '—'; };
+COFRE.sec = function (t, l, fn) { return '<div class="card"><h3>' + t + ' <small class="muted">(' + (l || []).length + ')</small></h3>' + ((l || []).length ? l.map(function (x) { return '<div class="cf-item small">' + fn(x) + '</div>'; }).join('') : '<p class="small muted">Nenhum.</p>') + '</div>'; };
+COFRE.map = function (f) {
+  var el = $('#fMap'); if (!el) return;
+  var r = f.recolha || {}, d = f.destino || {}, pts = (f.percurso || []).map(function (p) { return [+p[0], +p[1]]; });
+  MAPV.create(el, [r.lat || CFG.center[0], r.lon || CFG.center[1]], 14);
+  var draw = function () {
+    if (r.lat != null) MAPV.marker('a', r, '<div class="mk-a">A</div>');
+    if (d.lat != null) MAPV.marker('b', d, '<div class="mk-b">B</div>');
+    (f.sos || []).forEach(function (s, i) { if (s.lat != null) MAPV.marker('sos' + i, s, '<div class="mk-sos">SOS</div>'); });
+    if (pts.length > 1) MAPV.line('rastro', pts, { color: '#E60023', width: 5 });
+    else if (r.lat != null && d.lat != null) MAPV.line('rastro', [[r.lat, r.lon], [d.lat, d.lon]], { color: '#111318', width: 3, dash: true });
+    var all = [r, d].concat(pts.map(function (p) { return { lat: p[0], lon: p[1] }; })).filter(function (p) { return p && p.lat != null; });
+    if (all.length) MAPV.fit(all, { top: 30, bottom: 30, left: 30, right: 30 });
+  };
+  if (MAPV.kind === 'gl' && !MAPV.ready) MAPV.queue.push(draw); else draw();
+};
+COFRE.foto = function (papel, f, id) {
+  var x = id === 'fP' ? f.selfie_passageiro : (f.selfies_parceiro || [])[+id.slice(2)];
+  if (!x) return;
+  COFRE.call(papel, 'app_cofre_foto', { p_bucket: x.bucket, p_path: x.path, p_trip_id: f.id }).then(function (r) { return API.sign(x.bucket, x.path, r.segundos || 120); }).then(function (u) {
+    var box = $('#' + id); if (!box) return;
+    S.fichaFotos[id] = u;
+    box.querySelector('.ph').outerHTML = '<img src="' + esc(u) + '" alt="Selfie" crossorigin="anonymous">';
+    box.querySelector('img').onclick = function () { modal('<img src="' + esc(u) + '" style="width:100%;border-radius:16px" alt="Selfie"><button class="btn ghost" id="mOk">Fechar</button>', function (m) { $('#mOk', m).onclick = closeModal; }); };
+  }).catch(function (e) { toast(errMsg(e), true); });
+};
+
+/* ---------------- gestor: contas da polícia + registo de acessos ---------------- */
+ADM.view = (function (orig) {
+  return function (bucket, path) {
+    if (bucket !== 'selfies-passageiros' && bucket !== 'selfies-parceiros') return orig(bucket, path);
+    if (!path) return;
+    API.rpc('app_cofre_foto', { p_papel: 'admin', p_token: ADM.token, p_processo: null, p_motivo: 'Consulta da administração (lista)', p_bucket: bucket, p_path: path, p_trip_id: null })
+      .then(function (r) { return API.sign(bucket, path, r.segundos || 120); })
+      .then(function (u) { modal('<img src="' + esc(u) + '" style="width:100%;border-radius:14px;background:var(--chip)" alt="Selfie"><p class="tiny muted center">Visualização registada no cofre.</p><button class="btn ghost" id="mOk" style="margin-top:10px">Fechar</button>', function (m) { $('#mOk', m).onclick = closeModal; }); })
+      .catch(function (e) { toast(errMsg(e), true); });
+  };
+})(ADM.view);
+var ACCAO = { pesquisa: '🔎 Pesquisa', ficha: '📄 Abriu ficha', ver_foto: '📸 Viu selfie', preservar: '🔒 Preservou', retirar_preservacao: '🔓 Retirou preservação', entrou: '🔑 Entrou', codigo_errado: '❌ Código errado',
+  bloqueado_15min: '⛔ Bloqueado 15 min', codigo_definido: '🔑 Definiu código', policia_criada: '👮 Conta criada', policia_alterada: '✏️ Conta alterada', policia_desactivada: '🚫 Conta desactivada', policia_activada: '✅ Conta reactivada' };
+var POLADM = {
+  form: function (x, done) {
+    x = x || {}; var d90 = new Date(Date.now() + 90 * 864e5).toLocaleDateString('en-CA', { timeZone: TZ });
+    modal('<h2>' + (x.id ? 'Editar conta da polícia' : 'Nova conta da polícia') + '</h2>' +
+      '<label>Nome completo</label><input id="pN" value="' + esc(x.nome || '') + '"><div class="row"><div><label>Patente</label><input id="pPat" value="' + esc(x.patente || '') + '" placeholder="Inspector"></div><div><label>N.º crachá / ID</label><input id="pC" value="' + esc(x.cracha || '') + '"></div></div>' +
+      '<label>Unidade / esquadra</label><input id="pU" value="' + esc(x.unidade || '') + '" placeholder="1.ª Esquadra de Chimoio"><label>Telemóvel do agente</label><input id="pT" inputmode="tel" value="' + esc(x.telefone || '') + '" placeholder="84 123 4567">' +
+      '<label>Acesso válido até</label><input id="pV" type="date" value="' + esc(x.valido_ate ? new Date(x.valido_ate).toLocaleDateString('en-CA', { timeZone: TZ }) : d90) + '">' +
+      (x.id ? '<label class="check"><input type="checkbox" id="pR"> Repor o código (o agente escolhe um novo)</label>' : '') +
+      '<p class="tiny muted">O agente instala a MOVAYAKO, cria conta com este número, toca 7 vezes na versão e define o código. Máximo 1 ano.</p><div class="row" style="margin-top:10px"><button class="btn ghost" id="pNo">Cancelar</button><button class="btn" id="pOk">Guardar</button></div>', function (m) {
+      $('#pNo', m).onclick = closeModal;
+      $('#pOk', m).onclick = function () {
+        var b = this; busy(b, true);
+        ADM.rpc('app_admin_policia_guardar', { p_dados: { id: x.id || null, nome: $('#pN', m).value, patente: $('#pPat', m).value, cracha: $('#pC', m).value, unidade: $('#pU', m).value, telefone: $('#pT', m).value, valido_ate: $('#pV', m).value, repor_codigo: !!($('#pR', m) && $('#pR', m).checked) } })
+          .then(function () { closeModal(); toast('Conta guardada'); done(); }).catch(function (e) { busy(b, false); toast(errMsg(e), true); });
+      };
+    });
+  },
+  lista: function (body) {
+    var draw = function () {
+      ADM.rpc('app_admin_policias').then(function (l) {
+        body.innerHTML = '<div class="priv-note">👮 Contas da polícia: acesso só ao cofre (pesquisa com n.º de processo e motivo, tudo registado). Desactive quando a investigação terminar.</div>' +
+          '<button class="btn" id="pNew" style="margin:10px 0">+ Nova conta da polícia</button>' + (l.length ? l.map(function (x, i) {
+          var est = !x.activo ? ['desactivada', 'red'] : x.expirado ? ['expirada', 'red'] : ['activa', 'ok'];
+          return '<div class="card adm-row"><div class="row"><b class="grow">👮 ' + esc(x.patente + ' ' + x.nome) + '</b><span class="pill ' + est[1] + '">' + est[0] + '</span></div>' +
+            '<div class="small muted">' + esc(x.unidade) + ' · crachá ' + esc(x.cracha) + ' · ' + esc(x.telefone) + '</div>' +
+            '<div class="small">Válido até <b>' + esc(dday(x.valido_ate)) + '</b> · ' + (x.ligado ? 'conta ligada' : '⏳ à espera que crie conta com este número') + (x.ligado && !x.codigo_definido ? ' · sem código' : '') + '</div>' +
+            '<div class="small muted">' + esc(x.consultas) + ' consulta(s)' + (x.ultimo_acesso ? ' · último acesso ' + esc(dt(x.ultimo_acesso)) : '') + (x.desactivado_motivo ? ' · motivo: ' + esc(x.desactivado_motivo) : '') + '</div>' +
+            '<div class="row" style="margin-top:8px"><button class="btn ghost sm" data-ed="' + i + '">Editar / renovar</button><button class="btn ghost sm" data-ac="' + i + '">Acessos</button><button class="btn sm ' + (x.activo ? 'line' : '') + '" data-on="' + i + '">' + (x.activo ? 'Desactivar' : 'Reactivar') + '</button></div></div>';
+        }).join('') : '<div class="card"><p class="muted">Ainda não há contas da polícia.</p></div>');
+        $('#pNew').onclick = function () { POLADM.form(null, draw); };
+        $$('[data-ed]').forEach(function (b) { b.onclick = function () { POLADM.form(l[+b.dataset.ed], draw); }; });
+        $$('[data-ac]').forEach(function (b) { b.onclick = function () { POLADM.filtro = { policia_id: l[+b.dataset.ac].id, nome: l[+b.dataset.ac].nome }; ADM.tab = 'acessos'; go('admin'); }; });
+        $$('[data-on]').forEach(function (b) {
+          b.onclick = function () {
+            var x = l[+b.dataset.on];
+            modal('<h2>' + (x.activo ? 'Desactivar' : 'Reactivar') + ' ' + esc(x.nome) + '?</h2><label>Motivo (mín. 10 caracteres)</label><textarea id="mMot" rows="3"></textarea><div class="row" style="margin-top:10px"><button class="btn ghost" id="mNo">Voltar</button><button class="btn" id="mOk">Confirmar</button></div>', function (m) {
+              $('#mNo', m).onclick = closeModal;
+              $('#mOk', m).onclick = function () { var bb = this; busy(bb, true); ADM.rpc('app_admin_policia_activar', { p_id: x.id, p_activo: !x.activo, p_motivo: $('#mMot', m).value }).then(function () { closeModal(); draw(); }).catch(function (e) { busy(bb, false); toast(errMsg(e), true); }); };
+            });
+          };
+        });
+      }).catch(function (e) { body.innerHTML = '<div class="card"><p class="muted">' + esc(errMsg(e)) + '</p></div>'; });
+    };
+    draw();
+  },
+  acessos: function (body) {
+    var F = POLADM.filtro || {};
+    ADM.rpc('app_admin_cofre_registo', { p_filtros: { policia_id: F.policia_id || null, papel: F.papel || null, processo: F.processo || null } }).then(function (r) {
+      body.innerHTML = '<div class="priv-note">📜 Registo de acessos ao cofre: quem, quando, que processo, o que viu. <b>Não pode ser apagado</b> (nem pelo gestor).</div>' +
+        '<div class="chips" id="acF" style="margin:10px 0">' + [['', 'Todos'], ['policia', 'Polícia'], ['admin', 'Administração']].map(function (c) { return '<button class="chip ' + ((F.papel || '') === c[0] && !F.policia_id ? 'on' : '') + '" data-p="' + c[0] + '">' + c[1] + '</button>'; }).join('') + (F.policia_id ? '<button class="chip on" data-p="">👮 ' + esc(F.nome || '') + ' ✕</button>' : '') + '</div>' +
+        '<input id="acQ" placeholder="Filtrar por n.º de processo" value="' + esc(F.processo || '') + '"><p class="tiny muted">' + r.itens.length + ' de ' + r.total + ' registo(s)</p>' +
+        r.itens.map(function (g) {
+          return '<div class="card adm-row ac-row"><div class="row"><b class="grow">' + esc(ACCAO[g.accao] || g.accao) + (g.viagem ? ' · viagem #' + esc(g.viagem) : '') + '</b><small class="muted">' + esc(dt(g.em)) + '</small></div>' +
+            '<div class="small">' + (g.papel === 'policia' ? '👮 ' : g.papel === 'admin' ? '🛠️ ' : '') + esc(g.quem) + '</div>' +
+            (g.processo ? '<div class="small">Processo <b>' + esc(g.processo) + '</b></div>' : '') + (g.motivo ? '<div class="small muted">Motivo: ' + esc(g.motivo) + '</div>' : '') +
+            (g.accao === 'pesquisa' ? '<div class="tiny muted">Critérios: ' + esc(Object.entries((g.detalhe || {}).filtros || {}).filter(function (e) { return e[1] !== null && e[1] !== ''; }).map(function (e) { return e[0] + '=' + e[1]; }).join(', ')) + ' → ' + esc(g.resultados) + ' resultado(s)</div>' : '') +
+            (g.accao === 'ver_foto' ? '<div class="tiny muted">' + esc((g.detalhe || {}).pasta === 'selfies-parceiros' ? 'Selfie de parceiro' : 'Selfie de passageiro') + '</div>' : '') + '</div>';
+        }).join('');
+      $$('#acF .chip').forEach(function (b) { b.onclick = function () { POLADM.filtro = { papel: b.dataset.p }; go('admin'); }; });
+      var tq; $('#acQ').oninput = function () { var v = this.value.trim(); clearTimeout(tq); tq = setTimeout(function () { POLADM.filtro = Object.assign({}, F, { processo: v }); POLADM.acessos(body); }, 500); };
+    }).catch(function (e) { body.innerHTML = '<div class="card"><p class="muted">' + esc(errMsg(e)) + '</p></div>'; });
+  }
+};
+
+/* ---------------- PDF da ficha (gerado no telemóvel, sem servidor) ---------------- */
+var PDFX = {
+  lat1: function (s) { return String(s == null ? '' : s).normalize('NFC').replace(/[\u2018\u2019]/g, "'").replace(/[\u201C\u201D]/g, '"').replace(/[\u2013\u2014]/g, '-').replace(/[^\x20-\x7E\xA0-\xFF]/g, '').replace(/\s+/g, ' ').trim(); },
+  text: function (f) {
+    var P = f.passageiro || {}, D = f.parceiro || {}, V = f.veiculo || {}, T = f.tempos || {};
+    return ['FICHA DE VIAGEM MOVAYAKO #' + f.numero + ' (confidencial)', 'Processo: ' + (COFRE.f.processo || '-') + ' | Motivo: ' + COFRE.f.motivo, 'Estado: ' + (TRIP_STATUS[f.estado] || f.estado),
+      'Passageiro: ' + (P.nome || '') + ' ' + (P.telefone || ''), 'Parceiro: ' + (D.nome || '-') + ' ' + (D.telefone || ''),
+      'Veículo: ' + [V.matricula, V.marca, V.modelo, V.cor].filter(Boolean).join(' '), 'Recolha: ' + ((f.recolha || {}).morada || '') + ' (' + COFRE.ll(f.recolha) + ')', 'Destino: ' + ((f.destino || {}).morada || '') + ' (' + COFRE.ll(f.destino) + ')']
+      .concat(TEMPOS.filter(function (x) { return T[x[0]]; }).map(function (x) { return x[1] + ': ' + dt(T[x[0]]); }))
+      .concat(['SOS: ' + (f.sos || []).length + ' | Reclamações: ' + (f.reclamacoes || []).length + ' | Pontos GPS: ' + f.percurso_pontos, 'Gerada: ' + dt(f.gerada_em)]).join('\n');
+  },
+  // objectos PDF mínimos: Helvetica (WinAnsi), imagens JPEG (DCTDecode), linhas
+  build: function (pages, imgs) {
+    var objs = [], add = function (s) { objs.push(s); return objs.length; };
+    var enc = function (s) { var o = ''; for (var i = 0; i < s.length; i++) o += String.fromCharCode(s.charCodeAt(i) & 255); return o; };
+    var catalog = add(null), pagesObj = add(null), f1 = add('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>'), f2 = add('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>');
+    var imIds = imgs.map(function (im) { return add({ img: im }); });
+    var xo = imIds.map(function (id, i) { return '/Im' + i + ' ' + id + ' 0 R'; }).join(' ');
+    var kids = pages.map(function (content) {
+      var c = add({ stream: content }); return add('<< /Type /Page /Parent ' + pagesObj + ' 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 ' + f1 + ' 0 R /F2 ' + f2 + ' 0 R >> /XObject << ' + xo + ' >> >> /Contents ' + c + ' 0 R >>');
+    });
+    objs[catalog - 1] = '<< /Type /Catalog /Pages ' + pagesObj + ' 0 R >>';
+    objs[pagesObj - 1] = '<< /Type /Pages /Kids [' + kids.map(function (k) { return k + ' 0 R'; }).join(' ') + '] /Count ' + kids.length + ' >>';
+    var parts = ['%PDF-1.4\n%\xE2\xE3\xCF\xD3\n'], offs = [], len = parts[0].length;
+    objs.forEach(function (o, i) {
+      var head = (i + 1) + ' 0 obj\n', body, tail = '\nendobj\n';
+      if (o && o.img) body = '<< /Type /XObject /Subtype /Image /Width ' + o.img.w + ' /Height ' + o.img.h + ' /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ' + o.img.bin.length + ' >>\nstream\n' + o.img.bin + '\nendstream';
+      else if (o && o.stream != null) { var st = enc(o.stream); body = '<< /Length ' + st.length + ' >>\nstream\n' + st + '\nendstream'; }
+      else body = o;
+      offs.push(len); var s = head + body + tail; parts.push(s); len += s.length;
+    });
+    var xref = 'xref\n0 ' + (objs.length + 1) + '\n0000000000 65535 f \n' + offs.map(function (o) { return ('0000000000' + o).slice(-10) + ' 00000 n \n'; }).join('');
+    parts.push(xref + 'trailer\n<< /Size ' + (objs.length + 1) + ' /Root ' + catalog + ' 0 R >>\nstartxref\n' + len + '\n%%EOF');
+    var all = parts.join(''), u8 = new Uint8Array(all.length); for (var i = 0; i < all.length; i++) u8[i] = all.charCodeAt(i) & 255;
+    return new Blob([u8], { type: 'application/pdf' });
+  },
+  loadImg: function (url) {
+    return fetch(url).then(function (r) { return r.arrayBuffer(); }).then(function (ab) {
+      var u8 = new Uint8Array(ab), bin = ''; for (var i = 0; i < u8.length; i++) bin += String.fromCharCode(u8[i]);
+      return new Promise(function (res) { var im = new Image(); im.onload = function () { res({ bin: bin, w: im.naturalWidth, h: im.naturalHeight }); }; im.onerror = function () { res(null); }; im.src = URL.createObjectURL(new Blob([u8], { type: 'image/jpeg' })); });
+    }).catch(function () { return null; });
+  },
+  export: function (f) {
+    var ids = Object.keys(S.fichaFotos || {});
+    toast('A preparar o PDF…');
+    Promise.all(ids.map(function (id) { return PDFX.loadImg(S.fichaFotos[id]).then(function (x) { return x ? { id: id, im: x } : null; }); })).then(function (ims) {
+      ims = ims.filter(Boolean);
+      var L = PDFX.lat1, pages = [], cur = '', y = 800;
+      var esc2 = function (s) { return L(s).replace(/\\/g, '\\\\').replace(/\(/g, '\\(').replace(/\)/g, '\\)'); };
+      var newPage = function () { if (cur) pages.push(cur); cur = '0.9 0.0 0.14 rg 0 822 595 20 re f 1 1 1 rg BT /F2 10 Tf 40 828 Td (MOVAYAKO - FICHA DE VIAGEM - CONFIDENCIAL) Tj ET 0 0 0 rg\n'; y = 800; };
+      var line = function (txt, bold, size) {
+        size = size || 10; var maxc = Math.floor(515 / (size * 0.5)), s = L(txt), chunks = [];
+        while (s.length > maxc) { var k = s.lastIndexOf(' ', maxc); if (k < 20) k = maxc; chunks.push(s.slice(0, k)); s = s.slice(k).trim(); } chunks.push(s);
+        chunks.forEach(function (c) { if (y < 50) newPage(); cur += 'BT /' + (bold ? 'F2' : 'F1') + ' ' + size + ' Tf 40 ' + y + ' Td (' + esc2(c) + ') Tj ET\n'; y -= size + 4; });
+      };
+      var P = f.passageiro || {}, D = f.parceiro || {}, V = f.veiculo || {}, T = f.tempos || {};
+      newPage();
+      line('Viagem #' + f.numero + ' - ' + (TRIP_STATUS[f.estado] || f.estado), true, 16); y -= 4;
+      line('Processo: ' + (COFRE.f.processo || '-') + '   Motivo: ' + COFRE.f.motivo);
+      if (f.preservada) line('Preservada para investigação desde ' + dt(f.preservada.em) + (f.preservada.processo ? ' (' + f.preservada.processo + ')' : ''));
+      line('Gerada: ' + dt(f.gerada_em) + '   Acessos registados a esta viagem: ' + f.acessos_anteriores); y -= 6;
+      // selfies abertas
+      if (ims.length) {
+        var x0 = 40; ims.forEach(function (o, i) { var w = 110, h = Math.round(w * o.im.h / o.im.w); if (h > 150) { h = 150; w = Math.round(h * o.im.w / o.im.h); } cur += 'q ' + w + ' 0 0 ' + h + ' ' + x0 + ' ' + (y - h) + ' cm /Im' + i + ' Do Q\n';
+          cur += 'BT /F1 8 Tf ' + x0 + ' ' + (y - h - 10) + ' Td (' + esc2(o.id === 'fP' ? 'Passageiro' : 'Parceiro') + ') Tj ET\n'; x0 += w + 14; });
+        y -= 175;
+      } else line('(Selfies não incluídas: abra-as na ficha antes de exportar - cada abertura fica registada.)');
+      line('PASSAGEIRO', true, 12); line('Nome: ' + (P.nome || '') + '   Telefone: ' + (P.telefone || '')); line('Conta criada: ' + dt(P.conta_criada) + '   Viagens: ' + P.viagens); y -= 4;
+      line('PARCEIRO E VEÍCULO', true, 12);
+      if (f.parceiro) { line('Nome: ' + D.nome + '   Telefone: ' + D.telefone); line('BI: ' + (D.bi || '-') + '   Carta: ' + (D.carta || '-') + '   Estado: ' + D.estado); }
+      if (f.veiculo) line('Matrícula: ' + V.matricula + '   Veículo: ' + [V.marca, V.modelo, V.ano].filter(Boolean).join(' ') + '   Cor: ' + (V.cor || '-')); y -= 4;
+      line('PERCURSO', true, 12);
+      line('Recolha: ' + ((f.recolha || {}).morada || '') + ' (' + COFRE.ll(f.recolha) + ')'); line('Destino: ' + ((f.destino || {}).morada || '') + ' (' + COFRE.ll(f.destino) + ')');
+      TEMPOS.forEach(function (x) { if (T[x[0]]) line(x[1] + ': ' + dt(T[x[0]])); });
+      // desenho do percurso (linha GPS) numa caixa
+      var pts = (f.percurso || []).map(function (p) { return [+p[0], +p[1]]; }), all = pts.concat([[(f.recolha || {}).lat, (f.recolha || {}).lon], [(f.destino || {}).lat, (f.destino || {}).lon]]).filter(function (p) { return p[0] != null; });
+      if (all.length >= 2) {
+        if (y < 260) newPage();
+        var bx = 40, bw = 515, bh = 200, by = y - bh - 6;
+        var la = all.map(function (p) { return p[0]; }), lo = all.map(function (p) { return p[1]; }), mnA = Math.min.apply(0, la), mxA = Math.max.apply(0, la), mnO = Math.min.apply(0, lo), mxO = Math.max.apply(0, lo);
+        var k = Math.cos(((mnA + mxA) / 2) * Math.PI / 180), sx = (mxO - mnO) * k || 1e-4, sy = (mxA - mnA) || 1e-4, sc = Math.min((bw - 30) / sx, (bh - 30) / sy);
+        var X = function (p) { return (bx + bw / 2 + ((p[1] - (mnO + mxO) / 2) * k) * sc).toFixed(1); }, Y = function (p) { return (by + bh / 2 + (p[0] - (mnA + mxA) / 2) * sc).toFixed(1); };
+        cur += '0.95 0.95 0.95 rg ' + bx + ' ' + by + ' ' + bw + ' ' + bh + ' re f 0 0 0 rg\n';
+        if (pts.length > 1) cur += '0.9 0 0.14 RG 2.5 w ' + pts.map(function (p, i) { return X(p) + ' ' + Y(p) + (i ? ' l' : ' m'); }).join(' ') + ' S\n';
+        [[f.recolha, 'A', '0.05 0.6 0.3'], [f.destino, 'B', '0.9 0 0.14']].forEach(function (m) { if (!m[0] || m[0].lat == null) return; var p = [m[0].lat, m[0].lon]; cur += m[2] + ' rg ' + (X(p) - 5) + ' ' + (Y(p) - 5) + ' 10 10 re f 1 1 1 rg BT /F2 8 Tf ' + (X(p) - 3) + ' ' + (Y(p) - 3) + ' Td (' + m[1] + ') Tj ET 0 0 0 rg\n'; });
+        cur += 'BT /F1 7 Tf ' + (bx + 4) + ' ' + (by + 4) + ' Td (' + esc2('Percurso GPS: ' + f.percurso_pontos + ' pontos (linha vermelha). A = recolha, B = destino. Norte para cima.') + ') Tj ET\n';
+        y = by - 14;
+      }
+      [['SOS', f.sos, function (s) { return dt(s.em) + ' - ' + s.por + ' - ' + (s.mensagem || '') + ' (' + COFRE.ll(s) + ')'; }], ['RECLAMAÇÕES', f.reclamacoes, function (c) { return '#' + c.numero + ' ' + dt(c.em) + ' ' + c.categoria + ' - ' + (c.descricao || ''); }],
+       ['INCIDENTES', f.incidentes, function (c) { return '#' + c.numero + ' ' + c.tipo + ' ' + dt(c.em) + ' - ' + (c.descricao || ''); }], ['MENSAGENS', f.mensagens, function (m) { return dt(m.em) + ' ' + (m.de === 'motorista' ? 'Parceiro' : 'Passageiro') + ': ' + m.texto; }]]
+        .forEach(function (s) { y -= 4; line(s[0] + ' (' + (s[1] || []).length + ')', true, 12); (s[1] || []).forEach(function (x) { line(s[2](x)); }); });
+      y -= 8; line('Documento gerado na app MOVAYAKO para uso exclusivo na investigação indicada. A consulta ficou registada.', false, 8);
+      pages.push(cur);
+      var blob = PDFX.build(pages, ims.map(function (o) { return o.im; })), name = 'MOVAYAKO-ficha-' + f.numero + '-' + (COFRE.f.processo || 'interno').replace(/[^A-Za-z0-9-]+/g, '_') + '.pdf';
+      PDFX.last = blob;
+      if (IS_APK && NATIVE && !NATIVE.saveFile) { modal('<h2>PDF pronto</h2><p class="small">Nesta versão do APK o PDF não pode ser guardado directamente. Abra a MOVAYAKO no Chrome (' + esc(UPD.remote()) + ') com a mesma conta para descarregar, ou partilhe o resumo em texto.</p><div class="row"><button class="btn ghost" id="mNo">Fechar</button><button class="btn" id="mTx">Partilhar texto</button></div>', function (m) { $('#mNo', m).onclick = closeModal; $('#mTx', m).onclick = function () { closeModal(); shareText(PDFX.text(f)); }; }); return; }
+      var a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; document.body.appendChild(a); a.click(); setTimeout(function () { a.remove(); }, 1000);
+      toast('PDF descarregado: ' + name);
+    });
+  }
+};
+
+/* ================= 1.1.3: estilos do mapa — Normal · Satélite · 3D =================
+ * Normal  = OpenFreeMap (como antes).
+ * 3D      = o mesmo mapa OpenFreeMap inclinado, com os edifícios do OpenStreetMap em relevo (camada fill-extrusion);
+ *           dois dedos rodam/inclinam; bússola para voltar ao norte. Grátis (OpenFreeMap, uso comercial permitido).
+ * Satélite= imagem aérea real + nomes das ruas e lugares (OpenFreeMap/OSM) por cima.
+ *           A imagem precisa de CHAVE de um fornecedor que permita uso comercial (não há nenhum grátis sem chave que o permita):
+ *             • Esri (ArcGIS Location Platform): conta grátis, 2 000 000 mosaicos/mês grátis, uso comercial permitido, «Powered by Esri».
+ *             • MapTiler (plano Flex pago; o plano grátis é só não-comercial).
+ *           Chave em config.js (satelliteProvider/satelliteKey) OU na tabela mv_config_app (satelite_fornecedor / satelite_chave),
+ *           sem publicar app nova. Sem chave → o botão Satélite explica e o mapa fica em Normal.
+ * A escolha fica guardada neste telemóvel (localStorage mv_mapStyle). */
+var MAPST = {
+  OPTS: [['normal', 'Normal', '🗺️'], ['satelite', 'Satélite', '🛰️'], ['3d', '3D', '🏙️']],
+  base: {},   // estilos OpenFreeMap em JSON (para montar o híbrido satélite)
+  pref: function () { var p = LS.get('mapStyle', 'normal'); return MAPST.OPTS.some(function (o) { return o[0] === p; }) ? p : 'normal'; },
+  sat: function () {   // { provider, key } ou null
+    var r = LS.get('rcfg', null) || {}, prov = String(r.satelite_fornecedor || CFG.satelliteProvider || '').toLowerCase(), key = String(r.satelite_chave || CFG.satelliteKey || '');
+    if (!key || ['esri', 'maptiler'].indexOf(prov) < 0) return null;
+    return { provider: prov, key: key };
+  },
+  effective: function () { var p = MAPST.pref(); if (p === 'satelite' && (!MAPST.sat() || !MAPST.base.light)) return 'normal'; return p; },
+  baseUrl: function () { return THEME.dark() ? CFG.mapStyleDark : CFG.mapStyleLight; },
+  init: function () {   // guarda o estilo base em JSON (precisa dele para o satélite logo ao abrir o mapa)
+    var c = LS.get('ofmStyle', null); if (c && c.layers) MAPST.base.light = c;
+    fetch(CFG.mapStyleLight).then(function (r) { return r.ok ? r.json() : null; }).then(function (j) {
+      if (j && j.layers) { MAPST.base.light = j; try { LS.set('ofmStyle', j); } catch (e) {} }
+    }).catch(function () {});
+  },
+  // estilo para o new maplibregl.Map
+  style: function () {
+    var p = MAPST.effective();
+    if (p === 'satelite') return MAPST.satStyle();
+    return MAPST.baseUrl();
+  },
+  satTiles: function (s) {
+    if (s.provider === 'esri') return { tiles: ['https://ibasemaps-api.arcgis.com/arcgis/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}?token=' + encodeURIComponent(s.key)], tileSize: 256, maxzoom: 19,
+      attribution: 'Powered by <a href="https://www.esri.com">Esri</a> | Source: Esri, Maxar, Earthstar Geographics, and the GIS User Community' };
+    return { tiles: ['https://api.maptiler.com/tiles/satellite-v2/{z}/{x}/{y}.jpg?key=' + encodeURIComponent(s.key)], tileSize: 512, maxzoom: 20,
+      attribution: '<a href="https://www.maptiler.com/copyright/">© MapTiler</a> <a href="https://www.openstreetmap.org/copyright">© OpenStreetMap</a>' };
+  },
+  satStyle: function () {
+    var b = MAPST.base.light, s = MAPST.sat(), t = MAPST.satTiles(s);
+    var src = {}; Object.keys(b.sources).forEach(function (k) { if (k !== 'ne2_shaded') src[k] = b.sources[k]; });
+    src.mv_sat = { type: 'raster', tiles: t.tiles, tileSize: t.tileSize, maxzoom: t.maxzoom, attribution: t.attribution };
+    var layers = [{ id: 'mv-sat', type: 'raster', source: 'mv_sat', paint: { 'raster-fade-duration': 150 } }];
+    b.layers.forEach(function (l) {
+      if (l.source !== 'openmaptiles') return;
+      if (l.type === 'symbol') {   // nomes de ruas, bairros, lugares: texto branco com contorno escuro sobre a imagem
+        var c = JSON.parse(JSON.stringify(l)); c.paint = c.paint || {};
+        if (c.layout && c.layout['text-field']) { c.paint['text-color'] = '#ffffff'; c.paint['text-halo-color'] = 'rgba(0,0,0,0.85)'; c.paint['text-halo-width'] = 1.6; }
+        layers.push(c);
+      } else if (l.type === 'line' && l['source-layer'] === 'transportation' && /motorway|trunk|primary|secondary/.test(l.id) && !/casing/.test(l.id)) {
+        var r = JSON.parse(JSON.stringify(l)); r.paint = r.paint || {}; r.paint['line-opacity'] = 0.35; layers.push(r);
+      }
+    });
+    return { version: 8, name: 'MOVAYAKO satélite', sources: src, glyphs: b.glyphs, sprite: b.sprite, layers: layers };
+  },
+  // depois de o mapa existir: 3D, rotação, botão de estilos
+  attach: function (m, el) {
+    var apply = function () {
+      var p = MAPST.effective();
+      el.classList.toggle('mv-real', p !== 'normal');
+      if (p === '3d') {
+        MAPST.add3d(m);
+        m.dragRotate.enable(); m.touchZoomRotate.enableRotation(); m.touchPitch.enable();
+        if (m.getPitch() < 30) m.easeTo({ pitch: 55, duration: 0 });
+        if (!MAPST.nav) { MAPST.nav = new maplibregl.NavigationControl({ showZoom: false, visualizePitch: true }); }
+        try { m.addControl(MAPST.nav, 'top-right'); } catch (e) {}
+      } else {
+        if (MAPST.nav) { try { m.removeControl(MAPST.nav); } catch (e) {} }
+        m.dragRotate.disable(); m.touchZoomRotate.disableRotation(); m.touchPitch.disable();
+        if (m.getPitch() || m.getBearing()) m.jumpTo({ pitch: 0, bearing: 0 });
+      }
+    };
+    m.on('style.load', function () {
+      apply();
+      // repor o que a app desenhou (linhas do percurso, nomes de lugares) quando o estilo muda
+      if (MAPST.switching) {
+        MAPST.switching = false;
+        var gl = MAPV.glLines || {}; MAPV.glLines = {};
+        Object.keys(gl).forEach(function (k) { MAPV.line(k, gl[k][0], gl[k][1]); });
+        try { LUG.mapLabels(m); } catch (e) {}
+      }
+    });
+    MAPST.button(m, el);
+    if (MAPST.pref() === 'satelite' && !MAPST.sat() && !MAPST.warned) { MAPST.warned = true; setTimeout(function () { toast('Satélite ainda não está activo (falta a chave do fornecedor). A mostrar o mapa Normal.', true); }, 800); }
+  },
+  add3d: function (m) {
+    if (!m.getSource('openmaptiles')) return;
+    var has = (m.getStyle().layers || []).some(function (l) { return l.type === 'fill-extrusion'; });
+    if (has) { (m.getStyle().layers || []).forEach(function (l) { if (l.type === 'fill-extrusion') try { m.setLayoutProperty(l.id, 'visibility', 'visible'); } catch (e) {} }); return; }
+    var before = (m.getStyle().layers || []).filter(function (l) { return l.type === 'symbol'; })[0];
+    m.addLayer({ id: 'mv-3d', type: 'fill-extrusion', source: 'openmaptiles', 'source-layer': 'building', minzoom: 14,
+      paint: { 'fill-extrusion-color': THEME.dark() ? '#3a3f48' : '#d9d3c7', 'fill-extrusion-opacity': 0.85,
+               'fill-extrusion-height': ['coalesce', ['get', 'render_height'], 6], 'fill-extrusion-base': ['coalesce', ['get', 'render_min_height'], 0] } }, before && before.id);
+  },
+  set: function (p) {
+    if (p === 'satelite' && !MAPST.sat()) {
+      modal('<h2>🛰️ Satélite</h2><p class="small">A imagem de satélite precisa de uma chave de um fornecedor que permita uso comercial. A MOVAYAKO ainda não a configurou, por isso o mapa continua em <b>Normal</b>.</p><p class="tiny muted">Para o gestor: chave Esri (ArcGIS Location Platform, 2 milhões de mosaicos/mês grátis) em mv_config_app → satelite_fornecedor = "esri", satelite_chave = "…".</p><button class="btn" id="mOk">Entendi</button>', function (mm) { $('#mOk', mm).onclick = closeModal; });
+      return;
+    }
+    if (p === 'satelite' && !MAPST.base.light) { toast('Sem ligação ao servidor do mapa. Tente de novo.', true); return; }
+    LS.set('mapStyle', p);
+    var m = MAPV.m; if (!m || MAPV.kind !== 'gl') return;
+    MAPST.switching = true;
+    m.setStyle(MAPST.style(), { diff: false });
+    MAPST.paintBtn();
+  },
+  button: function (m, el) {
+    var wrap = el.closest('.mapwrap'), host = wrap && wrap.querySelector('.fabs');
+    var b = document.createElement('button'); b.className = 'icon-btn mst-btn'; b.id = 'bMapSt'; b.setAttribute('aria-label', 'Tipo de mapa');
+    if (host) host.insertBefore(b, host.firstChild); else { b.classList.add('mst-float'); el.appendChild(b); }
+    b.onclick = function (e) { e.stopPropagation(); MAPST.menu(b); };
+    MAPST.paintBtn();
+  },
+  paintBtn: function () { var p = MAPST.effective(), o = MAPST.OPTS.filter(function (x) { return x[0] === p; })[0]; $$('.mst-btn').forEach(function (b) { b.textContent = o[2]; b.title = 'Mapa: ' + o[1]; }); },
+  menu: function (b) {
+    var old = $('#mstMenu'); if (old) { old.remove(); return; }
+    var cur = MAPST.effective(), r = b.getBoundingClientRect(), d = document.createElement('div');
+    d.id = 'mstMenu'; d.className = 'mst-menu';
+    d.innerHTML = '<b>Tipo de mapa</b>' + MAPST.OPTS.map(function (o) {
+      var off = o[0] === 'satelite' && !MAPST.sat();
+      return '<button data-st="' + o[0] + '" class="' + (cur === o[0] ? 'on' : '') + (off ? ' off' : '') + '"><i class="mst-pv mst-' + o[0] + '"></i><span>' + o[1] + (off ? '<small>precisa de chave</small>' : o[0] === '3d' ? '<small>2 dedos: rodar</small>' : '') + '</span></button>';
+    }).join('');
+    document.body.appendChild(d);
+    d.style.top = Math.max(10, Math.min(innerHeight - d.offsetHeight - 10, r.top - 8)) + 'px'; d.style.right = (innerWidth - r.left + 8) + 'px';
+    $$('button', d).forEach(function (x) { x.onclick = function () { d.remove(); MAPST.set(x.dataset.st); }; });
+    setTimeout(function () { document.addEventListener('click', function f(e) { if (!d.contains(e.target)) { d.remove(); document.removeEventListener('click', f); } }); }, 0);
+  },
+  onError: function (e) {   // chave errada/expirada: avisa uma vez e volta ao Normal
+    var u = e && e.source && e.source.tiles ? e.source.tiles[0] : (e && e.tile && e.tile.tileID ? '' : '');
+    var msg = String(e && e.error && (e.error.message || e.error.status) || '');
+    if (MAPST.effective() === 'satelite' && /(401|403|499|498|Unauthorized|Forbidden|token)/i.test(msg) && !MAPST.badKey) {
+      MAPST.badKey = true; toast('A chave do satélite foi recusada. A voltar ao mapa Normal.', true); LS.set('mapStyle', 'normal');
+      if (MAPV.m) { MAPST.switching = true; MAPV.m.setStyle(MAPST.style(), { diff: false }); MAPST.paintBtn(); }
+    }
+    return u;
+  }
+};
+MAPST.init();
+
+/* ================= 1.1.3: «Mais próximos» — veículos livres por ordem (1, 2, 3…) e escolha do parceiro =================
+ * Ordem: tempo estimado até à partida = distância em linha recta × 1,3 ÷ velocidade média da categoria (sem servidor de rotas;
+ * se no futuro houver tempo por estrada no servidor, usa-o — campo «eta_s»). O telefone do parceiro NUNCA aparece antes de aceitar.
+ * Escolher um veículo: o pedido vai PRIMEIRO a esse parceiro (toca no telemóvel dele); se recusar ou não responder,
+ * o servidor passa automaticamente ao seguinte mais próximo da MESMA categoria e a app avisa o passageiro.
+ * «Pedir» sem escolher = como antes (o mais próximo automaticamente). */
+var NEAR = {
+  list: [], ranks: {}, pick: null, pref: {}, open: false, FIL: [['all', 'Todos'], ['mova_car', 'Carro'], ['mova_moto', 'Moto'], ['mova_txopela', 'Txopela']],
+  point: function () { return S.pickup || (MAPV.m ? MAPV.center() : null) || S.me; },
+  etaMin: function (x, p) {
+    if (x.raw && x.raw.eta_s) return Math.max(1, Math.round(x.raw.eta_s / 60));
+    var d = haversine(p, x.to) * 1.3, v = ((CAT[x.c] || CAT.mova_car).speed || 25) / 3.6;
+    return Math.max(1, Math.round(d / v / 60));
+  },
+  update: function () {
+    var p = NEAR.point(); if (!p) return;
+    var f = S.vfilter || 'all';
+    NEAR.list = Object.keys(FLEET.v).map(function (k) { var x = FLEET.v[k]; return { k: k, x: x, d: Math.round(haversine(p, x.to)), eta: NEAR.etaMin(x, p) }; })
+      .filter(function (o) { return f === 'all' || o.x.c === f; })
+      .sort(function (a, b) { return (a.x.raw && a.x.raw.eta_s || a.d * 1.3 / ((CAT[a.x.c] || CAT.mova_car).speed / 3.6)) - (b.x.raw && b.x.raw.eta_s || b.d * 1.3 / ((CAT[b.x.c] || CAT.mova_car).speed / 3.6)); });
+    NEAR.ranks = {}; NEAR.list.forEach(function (o, i) { NEAR.ranks[o.k] = i + 1; });
+    if (NEAR.pick && !FLEET.v[NEAR.pick.k]) { toast((NEAR.pick.nome || 'O parceiro') + ' já não está disponível. Escolha outro ou toque em «Pedir».', true); NEAR.pick = null; if (S.pstate === 'route' && typeof renderQuotes === 'function') renderQuotes(); }
+    var b = $('#nearBtn'); if (b) { b.querySelector('b').textContent = NEAR.list.length; b.classList.toggle('none', !NEAR.list.length); }
+    if (NEAR.open) NEAR.drawList();
+  },
+  badge: function (k) { return S.screen === 'passageiro' && S.pstate !== 'route' ? NEAR.ranks[k] : null; },
+  btnHtml: function () { return '<button class="near-btn" id="nearBtn" aria-label="Mais próximos">🚗 Mais próximos <b>0</b></button>'; },
+  bindBtn: function () { if ($('#nearBtn')) $('#nearBtn').onclick = function () { NEAR.show(); }; },
+  fmtD: function (m) { return m < 1000 ? Math.round(m / 10) * 10 + ' m' : (m / 1000).toFixed(1).replace('.', ',') + ' km'; },
+  show: function () {
+    var old = $('#nearSheet'); if (old) old.remove();
+    var el = document.createElement('div'); el.className = 'near-sheet'; el.id = 'nearSheet';
+    el.innerHTML = '<div class="near-box"><div class="grab"><i></i></div><div class="row" style="align-items:center"><h2 class="grow" style="margin:0">Mais próximos</h2><button class="icon-btn" id="nearX" aria-label="Fechar">✕</button></div>' +
+      '<p class="tiny muted" style="margin:2px 0 8px">Do mais perto para o mais longe (tempo estimado até si). Toque num veículo para o escolher; ou feche e use «Pedir» — vai o mais próximo.</p>' +
+      '<div class="chips one" id="nearF">' + NEAR.FIL.map(function (f) { return '<button class="chip ' + ((S.vfilter || 'all') === f[0] ? 'on' : '') + '" data-nf="' + f[0] + '">' + f[1] + '</button>'; }).join('') + '</div>' +
+      '<div class="near-list" id="nearList"></div></div>';
+    document.body.appendChild(el); NEAR.open = true;
+    var close = function () { NEAR.open = false; el.remove(); };
+    $('#nearX').onclick = close; el.onclick = function (e) { if (e.target === el) close(); };
+    // deslizar para baixo fecha
+    var box = el.querySelector('.near-box'), y0 = null;
+    box.querySelector('.grab').addEventListener('touchstart', function (e) { y0 = e.touches[0].clientY; }, { passive: true });
+    box.querySelector('.grab').addEventListener('touchend', function (e) { if (y0 != null && e.changedTouches[0].clientY - y0 > 60) close(); y0 = null; });
+    $$('[data-nf]', el).forEach(function (b) {
+      b.onclick = function () { S.vfilter = b.dataset.nf; $$('[data-nf]', el).forEach(function (x) { x.classList.toggle('on', x === b); }); $$('#vf .chip').forEach(function (x) { x.classList.toggle('on', x.dataset.f === S.vfilter); }); NEAR.update(); NEAR.drawList(); };
+    });
+    NEAR.update(); NEAR.drawList();
+  },
+  drawList: function () {
+    var l = $('#nearList'); if (!l) return;
+    if (!NEAR.list.length) { l.innerHTML = '<div class="card center"><p class="muted">Sem veículos livres perto' + (S.vfilter && S.vfilter !== 'all' ? ' nesta categoria' : '') + ' agora.</p></div>'; return; }
+    l.innerHTML = NEAR.list.map(function (o, i) {
+      var x = o.x, r = x.raw || {}, on = NEAR.pick && NEAR.pick.k === o.k;
+      return '<button class="near-item ' + (on ? 'on' : '') + '" data-nk="' + esc(o.k) + '"><span class="near-rank">' + (i + 1) + '</span>' +
+        '<span class="near-ic">' + VEH.html(x.c, x.cor, '', 'ct').replace('class="mk-v ', 'class="mk-v ct ') + '</span>' +
+        '<span class="grow near-tx"><b>' + esc(r.mm || (CAT[x.c] || {}).nome || '') + '</b><small>' + VEH.swatch(x.c, x.cor) + esc(x.cor || '—') + ' · <span class="plate sm">' + esc(x.p || '—') + '</span></small>' +
+        '<small>' + esc(r.nome || 'Parceiro') + (r.av ? ' · ★ ' + Number(r.av).toFixed(1).replace('.', ',') : ' · novo') + '</small></span>' +
+        '<span class="near-eta"><b>' + o.eta + ' min</b><small>' + NEAR.fmtD(o.d) + '</small></span></button>';
+    }).join('');
+    $$('[data-nk]', l).forEach(function (b) { b.onclick = function () { NEAR.choose(b.dataset.nk); }; });
+  },
+  choose: function (k) {
+    var x = FLEET.v[k]; if (!x) return;
+    var r = x.raw || {};
+    NEAR.pick = { k: k, c: x.c, p: x.p, nome: r.nome || 'o parceiro', mm: r.mm, cor: x.cor };
+    S.cat = x.c; LS.set('cat', S.cat);
+    var s = $('#nearSheet'); if (s) s.remove(); NEAR.open = false;
+    toast('Escolheu ' + NEAR.pick.nome + ' (' + (x.p || '') + '). ' + (S.pstate === 'route' ? 'Toque em «Pedir».' : 'Indique o destino e toque em «Pedir».'));
+    if (S.pstate === 'route' && typeof renderQuotes === 'function') renderQuotes();
+    else if (!S.dest && typeof openSearch === 'function') setTimeout(function () { try { openSearch('dest'); } catch (e) {} }, 600);
+  },
+  reqHtml: function () {
+    var p = NEAR.pick; if (!p) return '';
+    if (p.c !== S.cat) return '<div class="near-pick off" id="nearPick">Escolheu ' + esc(p.nome) + ' (' + esc((CAT[p.c] || {}).nome || '') + '), mas mudou para ' + esc(CAT[S.cat].nome) + ': vai o mais próximo. <a href="#" id="nearPickX">Anular escolha</a></div>';
+    return '<div class="near-pick" id="nearPick"><span>⭐ Pedido vai primeiro a <b>' + esc(p.nome) + '</b> · ' + esc([p.mm, p.cor].filter(Boolean).join(' ')) + ' · <span class="plate sm">' + esc(p.p || '') + '</span></span>' +
+      '<small>Se não aceitar em ~20 s, passa sozinho ao seguinte mais próximo.</small><a href="#" id="nearPickX">Anular — pedir ao mais próximo</a></div>';
+  },
+  reqBind: function (redraw) { if ($('#nearPickX')) $('#nearPickX').onclick = function (e) { e.preventDefault(); NEAR.pick = null; redraw(); }; },
+  sent: function (r) { if (r && r.preferido) NEAR.pref[r.id] = { est: r.preferido.estado, info: r.preferido, t: Date.now() }; NEAR.pick = null; },
+  fast: function (t) { var p = NEAR.pref[t.id]; return p && ['recusou', 'sem_resposta', 'indisponivel'].indexOf(p.est) >= 0 && Date.now() - p.t < 20000; },
+  prefHtml: function (t) {
+    var p = NEAR.pref[t.id]; if (!p || !p.info) return '';
+    var n = esc(p.info.nome || 'o parceiro'), pl = esc(p.info.matricula || '');
+    if (p.est === 'a_tocar') return '<div class="near-pick ring" id="prefSt">🔔 A tocar no telemóvel de <b>' + n + '</b> (<span class="plate sm">' + pl + '</span>)' + (p.info.segundos ? ' · ' + p.info.segundos + ' s' : '') + '</div>';
+    if (p.est === 'aceitou') return '';
+    var why = p.est === 'recusou' ? n + ' não pôde aceitar' : p.est === 'sem_resposta' ? n + ' não respondeu a tempo' : n + ' já não estava disponível';
+    return '<div class="near-pick off" id="prefSt">↪️ ' + why + '. Enviámos ao seguinte mais próximo da mesma categoria.</div>';
+  },
+  prefPoll: function (t, render) {
+    var p = NEAR.pref[t.id];
+    if (!p || p.est === 'aceitou' || (t.status !== 'procura_motorista' && t.status !== 'solicitada')) return;
+    if (p.est !== 'a_tocar' && Date.now() - p.t > 60000) return;
+    API.rpcOpt('app_viagem_preferido', { p_trip_id: t.id }, null).then(function (r) {
+      if (!r) return;
+      var was = p.est; p.info = r; p.est = r.estado;
+      if (was === 'a_tocar' && r.estado !== was) {
+        p.t = Date.now();
+        if (r.estado !== 'aceitou') { toast('↪️ ' + (r.nome || 'O parceiro') + (r.estado === 'recusou' ? ' não pôde aceitar' : r.estado === 'sem_resposta' ? ' não respondeu a tempo' : ' já não está disponível') + '. A enviar ao seguinte mais próximo…'); try { if (navigator.vibrate) navigator.vibrate(150); } catch (e) {} }
+        if (S.screen === 'viagem' && render) { try { API.rpcOpt('app_dispatch_trip', { p_trip_id: t.id }, null).catch(function () {}); } catch (e) {} render(); }
+      } else if (S.screen === 'viagem' && $('#prefSt')) { var d = document.createElement('div'); d.innerHTML = NEAR.prefHtml(t); if (d.firstChild) $('#prefSt').replaceWith(d.firstChild); }
+    }).catch(function () {});
+  }
+};
+
 /* ---------------- arranque ---------------- */
 window.addEventListener('error', function (e) { console.error('Erro', e.message); });
 UPD.init(); RCFG.load(); LUG.load(); CITY.load();
-window.__MOVAYAKO = { ADM: ADM, LUG: LUG, SELFIE: SELFIE, UPD: UPD, S: S, API: API, go: go, SAFE: SAFE, TRIPWATCH: TRIPWATCH, sosModal: sosModal, CFG: function () { return CFG; }, version: VERSION, MAPV: MAPV, FLEET: FLEET, CITY: CITY, GEO: GEO, DRV: DRV, MISSING: MISSING, RING: RING, CONTA: CONTA };
+window.__MOVAYAKO = { VEH: VEH, CONTACT: CONTACT, ADM: ADM, LUG: LUG, SELFIE: SELFIE, UPD: UPD, S: S, API: API, go: go, SAFE: SAFE, TRIPWATCH: TRIPWATCH, sosModal: sosModal, CFG: function () { return CFG; }, version: VERSION, MAPV: MAPV, FLEET: FLEET, CITY: CITY, GEO: GEO, DRV: DRV, MISSING: MISSING, RING: RING, CONTA: CONTA, LIVE: LIVE, MSG: MSG, PSELF: PSELF, COFRE: COFRE, POLADM: POLADM, PDFX: PDFX, NEAR: NEAR, MAPST: MAPST };
 if (!CFG.supabaseUrl || !CFG.supabaseAnonKey) { go('escolha'); setTimeout(function () { toast('Servidor por configurar. Mantenha o dedo 2 s sobre o logótipo.', true); }, 400); }
 else if (S.role && API.session) boot();
 else if (S.role) go('auth');

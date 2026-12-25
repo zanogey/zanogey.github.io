@@ -1,6 +1,6 @@
-/* MOVAYAKO 1.1.1 — service worker: REDE PRIMEIRO para os ficheiros da app (cada abertura traz a versão publicada mais recente);
+/* MOVAYAKO 1.1.3 — service worker: REDE PRIMEIRO para os ficheiros da app (cada abertura traz a versão publicada mais recente);
  * sem Internet usa a cópia guardada. Pedidos à API (Supabase), mapas e moradas vão sempre à rede e nunca são guardados. */
-var CACHE = 'movayako-shell-1.1.1';
+var CACHE = 'movayako-shell-1.1.3';
 var SHELL = ["./", "./index.html", "./style.css", "./config.js", "./icons.js", "./lugares.js", "./app.js", "./version.json", "./vendor/maplibre-gl.js", "./vendor/maplibre-gl.css", "./vendor/leaflet.js", "./vendor/leaflet.css", "./vendor/inter-latin-wght-normal.woff2", "./toque/pedido.wav", "./manifest.webmanifest", "./icons/icon-192.png", "./icons/icon-512.png", "./icons/apple-touch-icon-180.png", "./icons/favicon-32.png"];
 self.addEventListener('install', function (e) {
   e.waitUntil(caches.open(CACHE).then(function (c) { return c.addAll(SHELL.map(function (u) { return new Request(u, { cache: 'reload' }); })); }).then(function () { return self.skipWaiting(); }));

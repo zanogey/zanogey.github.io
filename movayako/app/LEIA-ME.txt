@@ -1,0 +1,7 @@
+MOVAYAKO 1.1.3 — app web publicada (PWA) + fonte das actualizações automáticas do APK
+1) Publicar o conteúdo desta pasta em https://zanogey.github.io/movayako/app/ (substitui a 1.0.2/1.0.3). NÃO publicado por Hark.
+2) version.json diz a versão publicada. O APK 1.1.0 (ou posterior) abre esta app publicada quando há Internet e version.json
+   tem "apk_shell": 1 e uma versão igual ou superior à do APK; sem Internet abre a cópia incluída no APK.
+3) Para lançar uma actualização: mudar src/, correr build.py (sobe a versão em build.py e em 10-core.js) e publicar esta pasta.
+   A app compara version.json ao abrir e ao voltar ao primeiro plano e recarrega sozinha (service worker com rede primeiro).
+4) Dados (cidades, lugares, tarifas, textos) vêm do Supabase em tempo real: alterações na BD aparecem sem reinstalar.

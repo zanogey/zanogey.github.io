@@ -24,5 +24,11 @@ window.MOVAYAKO_DEFAULT_CONFIG = {
   pollSeconds: 4,
   supportPhone: "",
   // 1.1.0: endereço da app publicada (o APK abre-a quando há Internet e a versão publicada é igual ou mais recente)
-  remoteAppUrl: "https://zanogey.github.io/movayako/app/"
+  remoteAppUrl: "https://zanogey.github.io/movayako/app/",
+  // 1.1.3: mapa Satélite — precisa de chave de um fornecedor que permita uso comercial:
+  //   "esri" = ArcGIS Location Platform (conta grátis, 2 milhões de mosaicos/mês grátis, «Powered by Esri»)
+  //   "maptiler" = MapTiler Cloud plano Flex (pago; o plano grátis é só não-comercial)
+  // Pode ficar vazio aqui e ser posto no servidor: mv_config_app satelite_fornecedor / satelite_chave (sem publicar app nova).
+  satelliteProvider: "",
+  satelliteKey: ""
 };

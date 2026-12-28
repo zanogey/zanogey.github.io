@@ -5,7 +5,7 @@
  * Moradas: lista local de lugares (OpenStreetMap, ODbL) + Photon com atraso e cache.
  * Percurso: OpenRouteService se houver chave; senão linha recta × 1,3 (estimativa). */
 'use strict';
-var VERSION = '1.1.3';
+var VERSION = '1.1.7';
 var $ = function (s, r) { return (r || document).querySelector(s); };
 var $$ = function (s, r) { return Array.prototype.slice.call((r || document).querySelectorAll(s)); };
 var esc = function (s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]; }); };
@@ -138,7 +138,7 @@ function errMsg(e) {
     [/Invalid login credentials/i, 'Telefone ou palavra-passe incorrectos.'],
     [/User already registered|already been registered/i, 'Este número já tem conta. Use «Entrar».'],
     [/Email not confirmed/i, 'Conta criada mas por confirmar. A administração tem de desligar «Confirm email» no Supabase.'],
-    [/Password should be at least|weak password/i, 'A palavra-passe tem de ter pelo menos 6 caracteres.'],
+    [/Password should be at least|weak password/i, 'A palavra-passe tem de ter pelo menos 8 caracteres.'],
     [/Signups not allowed/i, 'Os registos estão desactivados no servidor.'],
     [/Token has expired or is invalid|otp_expired/i, 'Código inválido ou expirado.'],
     [/rate limit|too many/i, 'Demasiadas tentativas. Aguarde um pouco.'],
@@ -418,13 +418,15 @@ var CITY = {
   tariff: function (code, cat) {
     var t = CITY.tariffs && CITY.tariffs[code] && CITY.tariffs[code][cat];
     if (t) return t;
-    return { mova_car: { base_fare: 23, per_km: 13, per_minute: 3.5, minimum_fare: 70, booking_fee: 0 },
-             mova_txopela: { base_fare: 17.5, per_km: 10, per_minute: 2.5, minimum_fare: 50, booking_fee: 0 },
-             mova_moto: { base_fare: 11, per_km: 6, per_minute: 2, minimum_fare: 30, booking_fee: 0 } }[cat];
+    // 1.1.4 (26/12/2026): mínimo cobre o 1.º km; booking_fee = taxa fixa da plataforma (somada uma vez)
+    return { mova_car: { base_fare: 0, per_km: 100, per_minute: 0, minimum_fare: 100, booking_fee: 15 },
+             mova_txopela: { base_fare: 40, per_km: 10, per_minute: 0, minimum_fare: 50, booking_fee: 10 },
+             mova_moto: { base_fare: 44, per_km: 6, per_minute: 0, minimum_fare: 50, booking_fee: 5 } }[cat];
   },
   estimate: function (code, cat, dist, dur) {
     var t = CITY.tariff(code, cat); if (!t) return null;
-    return Math.round(Math.max(+t.minimum_fare, +t.base_fare + +t.per_km * dist / 1000 + +t.per_minute * dur / 60) + +(t.booking_fee || 0));
+    // igual ao servidor 1.1.4: valor do parceiro arredondado ao metical + taxa fixa (o passageiro vê só o total)
+    return Math.round(Math.max(+t.minimum_fare, +t.base_fare + +t.per_km * dist / 1000 + +(t.per_minute || 0) * dur / 60)) + Math.round(+(t.booking_fee || 0));
   }
 };
 
@@ -700,10 +702,10 @@ function openDrawer() {
   closeDrawer();
   var p = S.profile || {}, u = p.user || {}, isD = S.role === 'motorista';
   var items = isD
-    ? [['🏠', 'Início', function () { S.tab = 'inicio'; go('parceiro'); }], ['💰', 'Ganhos', function () { go('ganhos'); }], ['🧾', 'Viagens feitas', function () { go('historico'); }],
+    ? [['🏠', 'Início', function () { S.tab = 'inicio'; go('parceiro'); }], ['💰', 'Carteira e ganhos', function () { go('ganhos'); }], ['🎁', 'Convidar parceiros', function () { go('convidar'); }], ['🧾', 'Viagens feitas', function () { go('historico'); }],
        ['🔔', 'Toque de pedidos', function () { S.prevScreen = S.screen; go('toque'); }], ['📄', 'Conta e documentos', function () { go('conta'); }], ['💬', 'Sugestões e reclamações', function () { go('feedback'); }], ['🙋', 'Quero viajar', function () { switchRole(); }]]
     : [['🧾', 'As minhas viagens', function () { go('historico'); }], ['⭐', 'Lugares guardados', function () { go('lugares'); }],
-       ['💬', 'Sugestões e reclamações', function () { go('feedback'); }], ['👤', 'Conta e pagamento', function () { go('conta'); }], ['🚗', 'Quero conduzir', function () { switchRole(); }]];
+       ['🎁', 'Convidar amigos', function () { go('convidar'); }], ['💬', 'Sugestões e reclamações', function () { go('feedback'); }], ['👤', 'Conta e pagamento', function () { go('conta'); }], ['🚗', 'Quero conduzir', function () { switchRole(); }]];
   var d = document.createElement('div'); d.className = 'drawer'; d.id = 'drawer';
   d.innerHTML = '<div class="pane"><div class="driver" style="margin-bottom:18px"><div class="avatar">' + esc(initials(u.full_name)) + '</div><div class="grow"><b class="ell" style="display:block">' + esc(u.full_name || '') + '</b><span class="small muted">' + esc(u.phone || accountPhone()) + '</span></div></div>' +
     items.map(function (it, i) { return '<button class="item" data-i="' + i + '"><i>' + it[0] + '</i>' + it[1] + '</button>'; }).join('') +
@@ -773,7 +775,7 @@ SCREENS.auth = function (o) {
     (mode === 'criar' || otp ? '<label>Nome completo</label><input id="aN" autocomplete="name" placeholder="Ex.: Ana Mabunda" value="' + esc(LS.get('lastName', '')) + '">' : '') +
     '<label>Número de telemóvel</label><div class="row"><input style="flex:0 0 76px" value="+258" disabled><input id="aP" inputmode="tel" autocomplete="tel" placeholder="84 123 4567" value="' + esc(LS.get('lastPhone', '')) + '"></div>' +
     (otp ? '<div id="otpBox" class="hidden"><label>Código recebido por SMS</label><input id="aO" inputmode="numeric" maxlength="6" placeholder="123456"></div>'
-         : '<label>Palavra-passe</label><input id="aW" type="password" autocomplete="' + (mode === 'criar' ? 'new-password' : 'current-password') + '" placeholder="mínimo 6 caracteres">') +
+         : '<label>Palavra-passe</label><input id="aW" type="password" autocomplete="' + (mode === 'criar' ? 'new-password' : 'current-password') + '" placeholder="' + (mode === 'criar' ? 'mínimo 8 caracteres' : 'a sua palavra-passe') + '">') +
     '<div style="height:18px"></div><button class="btn" id="aGo">' + (otp ? 'Receber código' : (mode === 'criar' ? 'Criar conta' : 'Entrar')) + '</button></div>' +
     (mode === 'criar' ? PSELF.notice(isD ? 'registo' : 'conta') : '') + '<p class="small muted center">Ao continuar aceita os termos de utilização MOVAYAKO.<br>Conta de ' + (isD ? 'parceiro' : 'passageiro') + ' · <a href="#" id="aRole">mudar</a></p>');
   if ($('#mE')) $('#mE').onclick = function () { go('auth', { mode: 'entrar' }); };
@@ -791,7 +793,7 @@ SCREENS.auth = function (o) {
       else p = API.otpVerify(phone, $('#aO').value.trim()).then(function () { boot(); });
     } else {
       var w = $('#aW').value;
-      if (w.length < 6) { busy(b, false); return toast('A palavra-passe tem de ter pelo menos 6 caracteres.', true); }
+      if (mode === 'criar' ? w.length < 8 : !w) { busy(b, false); return toast(mode === 'criar' ? 'A palavra-passe tem de ter pelo menos 8 caracteres.' : 'Indique a palavra-passe.', true); }
       p = (mode === 'criar' ? API.signUp(phone, w, name) : API.signIn(phone, w)).then(function () { boot(); });
     }
     p.catch(function (e) { toast(errMsg(e), true); }).then(function () { busy(b, false); });
@@ -802,6 +804,7 @@ SCREENS.auth = function (o) {
 function boot() {
   if (!S.role) return go('escolha');
   if (!API.session) return go('auth');
+  setTimeout(function () { INVITE.applyPending(); }, 1500);   // 1.1.4: código de convite vindo do link (?c=)
   go('loading');
   CITY.load();
   FEEDBACK.flush();
@@ -1183,9 +1186,10 @@ SCREENS.viagem = function () {
     if ($('#bSelfie')) $('#bSelfie').onclick = function () { SELFIE.take(t).then(function () { delete S.pins[t.id]; toast('Selfie guardada. Já pode ver o código de recolha.'); render(); }, function (e) { if (e && !e.cancelled) toast(errMsg(e), true); }); };
     CONTACT.bind(t, 'passageiro');
     MSG.bind(t, 'passageiro'); LIVE.follow(t, 'passageiro');
-    if ($('#bShare')) $('#bShare').onclick = function () { shareText(tripShareText(t)); };
-    if ($('#bWa')) $('#bWa').onclick = function () { SAFE.shareTrusted(tripShareText(t)); };
-    if ($('#bNight')) $('#bNight').onclick = function (e) { e.preventDefault(); SAFE.shareTrusted(tripShareText(t)); };
+    // 1.1.4: link de acompanhamento ao vivo (a família vê o veículo a andar no mapa até chegar); sem ligação, envia o texto antigo
+    if ($('#bShare')) $('#bShare').onclick = function () { LIVESHARE.share(t, false); };
+    if ($('#bWa')) $('#bWa').onclick = function () { LIVESHARE.share(t, true); };
+    if ($('#bNight')) $('#bNight').onclick = function (e) { e.preventDefault(); LIVESHARE.share(t, true); };
     if ($('#bSos2')) $('#bSos2').onclick = function () { sosModal(t); };
     sheet.refresh();
   };
@@ -1254,7 +1258,7 @@ function sosModal(t) {
     '<button class="btn dark sm" id="sShare" style="margin-bottom:10px">📤 ' + (c ? 'Avisar ' + esc(c.name || 'contacto de confiança') : 'Partilhar a viagem') + '</button>' +
     '<button class="btn ghost" id="sNo">Fechar</button>', function (m) {
     $('#sNo', m).onclick = closeModal;
-    $('#sShare', m).onclick = function () { SAFE.shareTrusted('🆘 PRECISO DE AJUDA. ' + tripShareText(t)); };
+    $('#sShare', m).onclick = function () { var tx = '🆘 PRECISO DE AJUDA. ' + tripShareText(t); if (!t || !t.id || S.role === 'motorista') return SAFE.shareTrusted(tx); LIVESHARE.link(t).then(function (u) { SAFE.shareTrusted(tx + ' · Ao vivo: ' + u); }, function () { SAFE.shareTrusted(tx); }); };
     if (SAFE.live) $('#sAlert', m).disabled = true;
     $('#sAlert', m).onclick = function () {
       var b = this; busy(b, true);
@@ -1288,11 +1292,13 @@ SCREENS.avaliar = function () {
     if (t.payment_method === 'dinheiro') payHtml = '<div class="kv"><span>Pagar em numerário</span><b>' + mzn(t.final_fare) + '</b></div>';
     else payHtml = '<div class="kv"><span>Pagar por ' + esc(PAY[t.payment_method]) + '</span><b>' + mzn(t.final_fare) + '</b></div>' +
       (pay.provider_reference ? '<p class="small muted">Referência registada: <b>' + esc(pay.provider_reference) + '</b> — a MOVAYAKO confirma o pagamento.</p>'
-        : '<p class="small muted">Envie ' + mzn(t.final_fare) + ' por ' + esc(PAY[t.payment_method]) + ' e escreva a referência da transacção (vem na SMS de confirmação).</p><div class="row"><input id="pRef" placeholder="Referência (ex.: 8H3K2L9M)"><button class="btn dark sm" id="pRefB" style="flex:0 0 auto;width:auto">Registar</button></div>');
-  } else payHtml = '<div class="kv"><span>' + (t.payment_method === 'dinheiro' ? 'Receba em numerário' : 'Pagamento por ' + esc(PAY[t.payment_method])) + '</span><b>' + mzn(t.final_fare) + '</b></div>';
+        : '<p class="small muted">' + PAYINFO.html(t) + '</p><div class="row"><input id="pRef" placeholder="Referência (ex.: 8H3K2L9M)"><button class="btn dark sm" id="pRefB" style="flex:0 0 auto;width:auto">Registar</button></div>');
+  } else payHtml = t.cobrado_por === 'movayako' && t.payment_method !== 'dinheiro'
+      ? '<div class="kv"><span>O passageiro paga à MOVAYAKO por ' + esc(PAY[t.payment_method]) + '</span><span>✔</span></div><div class="kv"><span>Recebe (na Carteira)</span><b>' + mzn(t.valor_parceiro != null ? t.valor_parceiro : t.final_fare) + '</b></div>'
+      : '<div class="kv"><span>' + (t.payment_method === 'dinheiro' ? '💵 Receba do passageiro em numerário' : 'Receba do passageiro por ' + esc(PAY[t.payment_method])) + '</span><b>' + mzn(t.cobrar != null ? t.cobrar : t.final_fare) + '</b></div><p class="tiny muted" style="margin:4px 0 0">É o preço que o passageiro viu na app. Os seus ganhos ficam na Carteira.</p>';
   var TAGS = role === 'passageiro' ? ['Condução segura', 'Simpatia', 'Pontualidade', 'Veículo limpo'] : ['Pontual', 'Educado', 'Pagou certo'];
   page('Viagem concluída', null, '<div class="card center"><div style="font-size:44px">🎉</div><h2>Chegou ao destino!</h2><p class="muted small">' + esc(t.destination_address || '') + '</p></div>' +
-    '<div class="card">' + payHtml + '</div>' +
+    '<div class="card">' + payHtml + '</div>' + (role === 'passageiro' ? '<button class="btn dark" id="rSafe" style="margin-bottom:12px">✔ Partilhar «Cheguei bem»</button>' : '') +
     '<div class="card center"><h3>Como foi ' + (role === 'passageiro' ? 'o parceiro' : 'o passageiro') + ' ' + esc((other.name || '').split(' ')[0]) + '?</h3><div class="stars" id="stars">' + [1, 2, 3, 4, 5].map(function (i) { return '<button data-s="' + i + '" class="on" aria-label="' + i + ' estrelas">★</button>'; }).join('') + '</div>' +
     '<div class="chips" style="justify-content:center;margin-bottom:10px">' + TAGS.map(function (x) { return '<button class="chip" data-tag="' + esc(x) + '">' + esc(x) + '</button>'; }).join('') + '</div>' +
     '<textarea id="rC" rows="2" placeholder="Comentário (opcional)"></textarea><div style="height:12px"></div><button class="btn" id="rGo">Enviar avaliação</button><button class="btn ghost" id="rSkip" style="margin-top:8px">Agora não</button>' +
@@ -1305,6 +1311,7 @@ SCREENS.avaliar = function () {
     API.rpc('app_payment_reference', { p_trip_id: t.id, p_reference: $('#pRef').value }).then(function (r) { S.trip = r; toast('Referência registada'); go('avaliar'); }).catch(function (e) { busy(b, false); toast(errMsg(e), true); });
   };
   $('#rBlock').onclick = function (e) { e.preventDefault(); blockOther(t, other); };
+  if ($('#rSafe')) $('#rSafe').onclick = function () { SAFECARD.share(t); };
   $('#rRec').onclick = function (e) { e.preventDefault(); FEEDBACK.preTrip = t.id; go('feedback', { novo: true, tipo: 'reclamacao' }); };
   $('#rGo').onclick = function () {
     var b = this; busy(b, true);
@@ -1566,6 +1573,7 @@ SCREENS.parceiro = function () {
 };
 function loadEarnSummary() {
   API.rpc('app_driver_earnings').then(function (e) { S.earn = e; if (S.screen === 'parceiro') dRender(); }).catch(function () {});
+  WALLET.load().then(function () { if (S.screen === 'parceiro') dRender(); }).catch(function () {});
 }
 function dRender() {
   var r = S.drv, d = (S.profile || {}).driver || {}, sb = $('#sb');
@@ -1585,7 +1593,7 @@ function dRender() {
     var next = { aceite: ['motorista_a_caminho', 'Estou a caminho'], motorista_a_caminho: ['motorista_chegou', 'Cheguei ao local'], motorista_chegou: ['em_andamento', 'Iniciar viagem'], passageiro_recolhido: ['em_andamento', 'Iniciar viagem'], em_andamento: ['concluida', 'Terminar viagem'] }[t.status];
     var step = STEP[t.status] || 0, pas = t.passenger || {};
     html += '<div class="steps">' + [1, 2, 3, 4].map(function (i) { return '<i class="' + (step >= i ? 'on' : '') + '"></i>'; }).join('') + '</div>' +
-      '<div class="row" style="align-items:flex-start"><div class="grow"><div class="status-title">' + esc(t.status === 'aceite' || t.status === 'motorista_a_caminho' ? 'Vá buscar o passageiro' : TRIP_STATUS[t.status]) + '</div><div class="small muted">#' + t.trip_number + ' · ' + esc(PAY[t.payment_method]) + '</div></div><div class="big" style="font-size:24px;flex:0 0 auto">' + mzn(t.total_estimated) + '</div></div>' +
+      '<div class="row" style="align-items:flex-start"><div class="grow"><div class="status-title">' + esc(t.status === 'aceite' || t.status === 'motorista_a_caminho' ? 'Vá buscar o passageiro' : TRIP_STATUS[t.status]) + '</div><div class="small muted">#' + t.trip_number + ' · ' + esc(PAY[t.payment_method]) + '</div></div><div class="big" style="font-size:24px;flex:0 0 auto;text-align:right"><small class="recebe">Recebe</small>' + mzn(t.valor_parceiro != null ? t.valor_parceiro : t.total_estimated) + '</div></div>' +
       SELFIE.partnerHtml(t) +
       CONTACT.partnerCard(t) +
       MSG.html(t, 'motorista') +
@@ -1628,11 +1636,13 @@ function dRender() {
   html += '<button class="toggle-big ' + (r.is_online ? 'on' : '') + '" id="bOnline"><span class="sw"></span><span class="grow">' + (r.is_online ? 'Está ONLINE' : 'Está OFFLINE') + '<small>' + (r.is_online ? 'A receber pedidos de ' + esc((cat.nome || '').toLowerCase()) + (c ? ' em ' + esc(c.nome) : '') : 'Toque para começar a receber pedidos') + '</small></span></button>' +
     '<div id="dState" style="margin-top:10px">' + (r.is_online ? '<div class="searching"><div class="pulse" style="background:var(--ok)"></div><div class="small">' + (S.me ? (S.me.manual ? 'Posição indicada manualmente' : 'GPS activo — à espera de pedidos') : 'Sem GPS — toque no mapa para indicar a sua posição') + '</div></div>' : '') + '</div>' +
     '<div class="sec">Ganhos</div><div class="earn"><div><b>' + mzn(td.gross || 0) + '</b><span>Hoje · ' + nv(td.trips || 0, 'viagem', 'viagens') + '</span></div><div><b>' + mzn(wk.gross || 0) + '</b><span>Semana · ' + nv(wk.trips || 0, 'viagem', 'viagens') + '</span></div><div><b>' + (d.rating_avg ? Number(d.rating_avg).toFixed(1) + ' ★' : '—') + '</b><span>Avaliação</span></div></div>' +
-    '<button class="btn ghost sm" id="bEarn">Ver ganhos e carteira</button>';
+    '<button class="btn ghost sm" id="bEarn">Ver carteira e ganhos</button>';
+  html = WALLET.bannerHtml() + html;
   if (r.blockers && r.blockers.length) html += '<div style="margin-top:10px">' + r.blockers.map(function (b) { return '<div class="pill warn" style="margin:3px 0">' + esc(blockerText(b)) + '</div>'; }).join('<br>') + '</div>';
   sb.innerHTML = html;
   $('#bOnline').onclick = toggleOnline;
   $('#bEarn').onclick = function () { go('ganhos'); };
+  WALLET.bindBanner();
 }
 function safetyCheck(cat) {   // verificação diária antes de ficar online
   var key = 'chk_' + new Date().toISOString().slice(0, 10) + '_' + cat;
@@ -1664,7 +1674,7 @@ function toggleOnlineGo() {
     if (bl && bl.length) { modal('<h2>Ainda não pode ficar online</h2>' + bl.map(function (x) { return '<div class="kv"><span>⚠️</span><span>' + esc(blockerText(x)) + '</span></div>'; }).join('') + '<div style="height:12px"></div><button class="btn" id="mOk">Entendi</button>', function (m) { $('#mOk', m).onclick = closeModal; }); return; }
     S.drv.is_online = want; if (want) reportLocation(true);
     toast(want ? 'Está online' : 'Está offline'); dRender(); DRV.poll();
-  }).catch(function (e) { b.disabled = false; toast(errMsg(e), true); });
+  }).catch(function (e) { b.disabled = false; if (WALLET.isDebt(e)) { WALLET.load().then(function () { if (S.screen === 'parceiro') dRender(); }); return WALLET.blockModal(e); } toast(errMsg(e), true); });
 }
 var offerTimer;
 function hideOffer() { RING.stop(); var o = $('#offer'); if (o) o.remove(); clearInterval(offerTimer); S.offerShown = null; if (S.screen === 'parceiro' && !(S.drv && S.drv.active_trip)) { MAPV.marker('oa', null); MAPV.marker('ob', null); MAPV.line('offer', null); } }
@@ -1683,7 +1693,7 @@ function showOffer(of) {
   var c = CITY.at(t.origin || {});
   el.innerHTML = '<div class="box"><div class="row" style="justify-content:space-between"><b style="flex:0 0 auto;font-size:17px">🔔 Novo pedido · ' + esc((CAT[t.category_code] || {}).nome || '') + '</b><span class="pill" style="flex:0 0 auto" id="oSec"></span></div>' +
     '<div class="timer"><i id="oBar" style="width:100%"></i></div>' +
-    '<div class="row"><div class="big grow">' + mzn(t.total_estimated) + '</div><span class="pill" style="flex:0 0 auto">' + esc(PAY[t.payment_method] || '') + '</span></div>' +
+    '<div class="row"><div class="big grow"><small class="recebe">Recebe</small>' + mzn(t.valor_parceiro != null ? t.valor_parceiro : t.total_estimated) + '</div><span class="pill" style="flex:0 0 auto">' + esc(PAY[t.payment_method] || '') + '</span></div>' +
     '<div class="small muted" style="margin-bottom:10px">Viagem de ' + km(t.estimated_distance_m) + ' (' + mins(t.estimated_duration_s) + ')' + (t.passenger_rating ? ' · passageiro ★ ' + Number(t.passenger_rating).toFixed(1) : '') + (c ? ' · ' + esc(c.nome) : '') + '</div>' +
     '<div class="kv"><span>🟢 Recolha (' + km(of.distance_to_pickup_m != null ? of.distance_to_pickup_m : (S.me && t.origin ? Math.round(haversine(S.me, t.origin)) : null)) + ')</span><span>' + esc(t.origin_address || '—') + '</span></div>' +
     '<div class="kv"><span>🟥 Destino</span><span>' + esc(t.destination_address || '—') + '</span></div>' +
@@ -2185,11 +2195,11 @@ SCREENS.admin = function () {
     if (S.screen !== 'admin') return;
     if (!st || !st.admin) { page('', back, '<div class="card"><h2>Sem acesso</h2><p class="muted">Esta área não está disponível para esta conta.</p></div>'); return; }
     if (!st.codigo_definido) {
-      page('Administração', back, '<div class="card"><h2>Defina o seu código</h2><p class="small muted">Primeira vez: escolha um código de administração (6 a 32 caracteres). Só esta conta o pode usar. Não o partilhe — a MOVAYAKO não o consegue ver nem recuperar.</p>' +
+      page('Administração', back, '<div class="card"><h2>Defina o seu código</h2><p class="small muted">Primeira vez: escolha um código de administração (8 a 64 caracteres, letras e algarismos). Só esta conta o pode usar. Não o partilhe — a MOVAYAKO não o consegue ver nem recuperar.</p>' +
         '<label>Código novo</label><input id="c1" type="password" autocomplete="new-password"><label>Repita o código</label><input id="c2" type="password" autocomplete="new-password"><div style="height:14px"></div><button class="btn" id="cGo">Guardar código</button></div>');
       $('#cGo').onclick = function () {
         var b = this, a = $('#c1').value, c = $('#c2').value;
-        if (a.length < 6) return toast('O código tem de ter pelo menos 6 caracteres.', true);
+        if (a.length < 8) return toast('O código tem de ter pelo menos 8 caracteres.', true);
         if (a !== c) return toast('Os dois códigos não são iguais.', true);
         busy(b, true);
         API.rpc('app_admin_definir_codigo', { p_codigo: a }).then(function (r) { ADM.token = r.token; toast('Código guardado'); go('admin'); }).catch(function (e) { busy(b, false); toast(errMsg(e), true); });
@@ -2197,7 +2207,7 @@ SCREENS.admin = function () {
       return;
     }
     page('Administração', back, '<div class="card"><h2>Código de administração</h2>' + (st.bloqueado_ate ? '<p class="pill red">Bloqueado até ' + esc(dt(st.bloqueado_ate)) + '</p>' : '') +
-      '<label>Código</label><input id="cA" type="password" autocomplete="current-password"><div style="height:14px"></div><button class="btn" id="cGo">Entrar</button><p class="tiny muted">5 tentativas erradas bloqueiam durante 15 minutos.</p></div>');
+      '<label>Código</label><input id="cA" type="password" autocomplete="current-password"><div style="height:14px"></div><button class="btn" id="cGo">Entrar</button><p class="tiny muted">5 tentativas erradas bloqueiam durante 15 minutos; se repetir, 24 horas. Cada entrada fica registada.</p></div>');
     $('#cGo').onclick = function () {
       var b = this; busy(b, true);
       API.rpc('app_admin_entrar', { p_codigo: $('#cA').value }).then(function (r) {
@@ -2211,12 +2221,14 @@ SCREENS.admin = function () {
 
 SCREENS.adminPainel = function () {
   S.screen = 'admin';
-  var tabs = [['resumo', 'Resumo'], ['parceiros', 'Parceiros'], ['passageiros', 'Passageiros'], ['mapa', 'Mapa'], ['viagens', 'Hoje'], ['decisoes', 'Decisões'], ['cofre', '🔒 Cofre'], ['policia', '👮 Polícia'], ['acessos', 'Acessos']];
+  var tabs = [['resumo', 'Resumo'], ['parceiros', 'Parceiros'], ['passageiros', 'Passageiros'], ['mapa', 'Mapa'], ['viagens', 'Hoje'], ['decisoes', 'Decisões'], ['cofre', '🔒 Cofre'], ['policia', '👮 Polícia'], ['acessos', 'Acessos'], ['receitas', '💰 Receitas']];
   var pg = page('Administração', function () { if (API.session && S.role) boot(); else go('escolha'); },
     '<div class="seg adm-tabs" id="admTabs">' + tabs.map(function (t) { return '<button data-t="' + t[0] + '" class="' + (ADM.tab === t[0] ? 'on' : '') + '">' + t[1] + '</button>'; }).join('') + '</div><div id="admBody"><div class="center" style="padding:30px"><div class="spinner dk"></div></div></div>' +
-    '<div class="row" style="margin-top:18px"><button class="btn ghost sm" id="admCode">Mudar código</button><button class="btn line sm" id="admOut">Sair da administração</button></div><p class="tiny muted center">Decisões sobre contas exigem motivo e ficam registadas (quem, quando, porquê).</p>');
+    '<div class="row" style="margin-top:18px"><button class="btn ghost sm" id="admCode">Mudar código</button><button class="btn ghost sm" id="admMfa">🔐 2 passos</button><button class="btn ghost sm" id="admVer">🧾 Verificar registos</button><button class="btn line sm" id="admOut">Sair da administração</button></div><p class="tiny muted center">Decisões sobre contas exigem motivo e ficam registadas (quem, quando, porquê).</p>');
   $$('#admTabs button').forEach(function (b) { b.onclick = function () { ADM.tab = b.dataset.t; LIVE.adminStop(); MAPV.destroy(); clearTimeout(ADM.mt); go('admin'); }; });
   $('#admOut').onclick = function () { API.rpc('app_admin_sair', { p_token: ADM.token }).catch(function () {}); ADM.token = null; if (API.session && S.role) boot(); else go('escolha'); };
+  $('#admMfa').onclick = function () { MFA.gerir(); };
+  $('#admVer').onclick = function () { REGV.ver(); };
   $('#admCode').onclick = function () {
     modal('<h2>Mudar código</h2><label>Código actual</label><input id="m1" type="password"><label>Código novo</label><input id="m2" type="password"><label>Repita o novo</label><input id="m3" type="password"><div style="height:12px"></div><div class="row"><button class="btn ghost" id="mNo">Cancelar</button><button class="btn" id="mOk">Guardar</button></div>', function (m) {
       $('#mNo', m).onclick = closeModal;
@@ -2244,6 +2256,7 @@ SCREENS.adminPainel = function () {
   } else if (ADM.tab === 'cofre') { COFRE.screen(body, 'admin');
   } else if (ADM.tab === 'policia') { POLADM.lista(body);
   } else if (ADM.tab === 'acessos') { POLADM.acessos(body);
+  } else if (ADM.tab === 'receitas') { REV.screen(body);
   } else if (ADM.tab === 'passageiros') {
     body.innerHTML = '<input id="aq" placeholder="Procurar nome ou telefone" value="' + esc(ADM.q) + '"><div id="al" style="margin-top:10px"></div>';
     var draw = function () {
@@ -3180,7 +3193,8 @@ SCREENS.entrada = function () {
     if (S.screen !== 'entrada') return;
     if (r[0] && r[0].admin) return go('admin');
     if (r[1] && r[1].policia) return go('policia');
-    page('', back, '<div class="card"><h2>Sem acesso</h2><p class="muted">Esta área não está disponível para esta conta.</p></div>');
+    page('', back, '<div class="card"><h2>Sem acesso</h2><p class="muted">Esta área não está disponível para esta conta.</p><button class="btn ghost sm" id="cConv">👮 Tenho um convite da polícia</button></div>');
+    $('#cConv').onclick = function () { CONV.pedir(); };
   });
 };
 
@@ -3202,22 +3216,16 @@ SCREENS.policia = function () {
   API.rpc('app_policia_estado').then(function (st) {
     if (S.screen !== 'policia') return;
     POL.info = st;
-    if (!st || !st.policia) return page('', back, '<div class="card"><h2>Sem acesso</h2><p class="muted">Esta área não está disponível para esta conta.</p></div>');
+    if (!st || !st.policia) { page('', back, '<div class="card"><h2>Sem acesso</h2><p class="muted">Esta área não está disponível para esta conta.</p><button class="btn ghost sm" id="cConv">👮 Tenho um convite da polícia</button></div>'); $('#cConv').onclick = function () { CONV.pedir(); }; return; }
     if (!st.activo) return page('Polícia', back, '<div class="card"><h2>👮 Acesso indisponível</h2><p class="muted">' + (st.desactivado ? 'Esta conta foi desactivada pelo gestor da MOVAYAKO.' : 'O acesso terminou em ' + esc(dday(st.valido_ate)) + '. Peça renovação ao gestor da MOVAYAKO.') + '</p></div>');
     var head = '<div class="card pol-head"><div class="pol-badge">👮</div><div><b>' + esc(st.patente + ' ' + st.nome) + '</b><small>' + esc(st.unidade) + ' · acesso até ' + esc(dday(st.valido_ate)) + '</small></div></div>';
     if (!st.codigo_definido) {
-      page('Polícia', back, head + '<div class="card"><h2>Defina o seu código</h2><p class="small muted">Primeira vez: escolha um código pessoal (6 a 32 caracteres). Só esta conta o pode usar; a MOVAYAKO não o consegue ver nem recuperar (o gestor pode repô-lo).</p>' +
-        '<label>Código novo</label><input id="c1" type="password" autocomplete="new-password"><label>Repita o código</label><input id="c2" type="password" autocomplete="new-password"><div style="height:14px"></div><button class="btn" id="cGo">Guardar código</button></div>');
-      $('#cGo').onclick = function () {
-        var b = this, a = $('#c1').value, c = $('#c2').value;
-        if (a.length < 6) return toast('O código tem de ter pelo menos 6 caracteres.', true);
-        if (a !== c) return toast('Os dois códigos não são iguais.', true);
-        busy(b, true); API.rpc('app_policia_definir_codigo', { p_codigo: a }).then(function (r) { POL.token = r.token; go('policia'); }).catch(function (e) { busy(b, false); toast(errMsg(e), true); });
-      };
+      page('Polícia', back, head + '<div class="card"><h2>🔗 Activação por convite</h2><p class="small muted">Para definir o seu código pessoal abra o <b>convite de uso único</b> que o gestor da MOVAYAKO lhe enviou (válido 24 horas). Se expirou, peça um novo.</p><button class="btn" id="cConv">Tenho um convite</button></div>');
+      $('#cConv').onclick = function () { CONV.pedir(); };
       return;
     }
     page('Polícia', back, head + '<div class="card"><h2>Código da polícia</h2>' + (st.bloqueado_ate ? '<p class="pill red">Bloqueado até ' + esc(dt(st.bloqueado_ate)) + '</p>' : '') +
-      '<label>Código</label><input id="cA" type="password" autocomplete="current-password"><div style="height:14px"></div><button class="btn" id="cGo">Entrar</button><p class="tiny muted">5 tentativas erradas bloqueiam durante 15 minutos. Cada entrada fica registada.</p></div>');
+      '<label>Código</label><input id="cA" type="password" autocomplete="current-password"><div style="height:14px"></div><button class="btn" id="cGo">Entrar</button><p class="tiny muted">5 tentativas erradas bloqueiam durante 15 minutos; se repetir, 24 horas. Cada entrada fica registada.</p></div>');
     $('#cGo').onclick = function () {
       var b = this; busy(b, true);
       API.rpc('app_policia_entrar', { p_codigo: $('#cA').value }).then(function (r) {
@@ -3234,7 +3242,8 @@ SCREENS.policiaPainel = function () {
   var body = page('👮 Polícia · Cofre MOVAYAKO', function () { API.rpc('app_policia_sair', { p_token: POL.token }).catch(function () {}); POL.token = null; if (API.session && S.role) boot(); else go('escolha'); },
     '<div class="card pol-head"><div class="pol-badge">👮</div><div><b>' + esc((st.patente || '') + ' ' + (st.nome || '')) + '</b><small>' + esc(st.unidade || '') + ' · acesso até ' + esc(dday(st.valido_ate)) + '</small></div></div>' +
     '<div class="priv-note">🔒 Cada pesquisa e cada ficha aberta exigem o <b>número do processo</b> e o <b>motivo</b>, e ficam registadas (quem, quando, o quê). O gestor da MOVAYAKO vê este registo; não pode ser apagado.</div><div id="cfBody"></div>' +
-    '<button class="btn line sm" id="polOut" style="margin-top:16px">Sair da área da polícia</button>');
+    '<div class="row" style="margin-top:16px"><button class="btn ghost sm" id="polMfa">🔐 Verificação em 2 passos</button><button class="btn line sm" id="polOut">Sair da área da polícia</button></div>');
+  $('#polMfa').onclick = function () { MFA.gerir(); };
   $('#polOut').onclick = function () { API.rpc('app_policia_sair', { p_token: POL.token }).catch(function () {}); POL.token = null; if (API.session && S.role) boot(); else go('escolha'); };
   COFRE.screen($('#cfBody'), 'policia');
 };
@@ -3376,7 +3385,7 @@ ADM.view = (function (orig) {
   };
 })(ADM.view);
 var ACCAO = { pesquisa: '🔎 Pesquisa', ficha: '📄 Abriu ficha', ver_foto: '📸 Viu selfie', preservar: '🔒 Preservou', retirar_preservacao: '🔓 Retirou preservação', entrou: '🔑 Entrou', codigo_errado: '❌ Código errado',
-  bloqueado_15min: '⛔ Bloqueado 15 min', codigo_definido: '🔑 Definiu código', policia_criada: '👮 Conta criada', policia_alterada: '✏️ Conta alterada', policia_desactivada: '🚫 Conta desactivada', policia_activada: '✅ Conta reactivada' };
+  bloqueado_15min: '⛔ Bloqueado 15 min', bloqueado_24h: '⛔ Bloqueado 24 h', convite_criado: '🔗 Convite criado', convite_usado: '✅ Convite usado (conta activada)', codigo_definido: '🔑 Definiu código', policia_criada: '👮 Conta criada', policia_alterada: '✏️ Conta alterada', policia_desactivada: '🚫 Conta desactivada', policia_activada: '✅ Conta reactivada' };
 var POLADM = {
   form: function (x, done) {
     x = x || {}; var d90 = new Date(Date.now() + 90 * 864e5).toLocaleDateString('en-CA', { timeZone: TZ });
@@ -3384,8 +3393,8 @@ var POLADM = {
       '<label>Nome completo</label><input id="pN" value="' + esc(x.nome || '') + '"><div class="row"><div><label>Patente</label><input id="pPat" value="' + esc(x.patente || '') + '" placeholder="Inspector"></div><div><label>N.º crachá / ID</label><input id="pC" value="' + esc(x.cracha || '') + '"></div></div>' +
       '<label>Unidade / esquadra</label><input id="pU" value="' + esc(x.unidade || '') + '" placeholder="1.ª Esquadra de Chimoio"><label>Telemóvel do agente</label><input id="pT" inputmode="tel" value="' + esc(x.telefone || '') + '" placeholder="84 123 4567">' +
       '<label>Acesso válido até</label><input id="pV" type="date" value="' + esc(x.valido_ate ? new Date(x.valido_ate).toLocaleDateString('en-CA', { timeZone: TZ }) : d90) + '">' +
-      (x.id ? '<label class="check"><input type="checkbox" id="pR"> Repor o código (o agente escolhe um novo)</label>' : '') +
-      '<p class="tiny muted">O agente instala a MOVAYAKO, cria conta com este número, toca 7 vezes na versão e define o código. Máximo 1 ano.</p><div class="row" style="margin-top:10px"><button class="btn ghost" id="pNo">Cancelar</button><button class="btn" id="pOk">Guardar</button></div>', function (m) {
+      (x.id ? '<label class="check"><input type="checkbox" id="pR"> Repor o código (depois envie um novo convite)</label>' : '') +
+      '<p class="tiny muted">Depois de guardar, toque em «🔗 Convite» e envie o link ao agente (uso único, 24 h). O agente entra na MOVAYAKO com a conta DESTE número, abre o link e escolhe o seu código. Máximo 1 ano.</p><div class="row" style="margin-top:10px"><button class="btn ghost" id="pNo">Cancelar</button><button class="btn" id="pOk">Guardar</button></div>', function (m) {
       $('#pNo', m).onclick = closeModal;
       $('#pOk', m).onclick = function () {
         var b = this; busy(b, true);
@@ -3402,12 +3411,13 @@ var POLADM = {
           var est = !x.activo ? ['desactivada', 'red'] : x.expirado ? ['expirada', 'red'] : ['activa', 'ok'];
           return '<div class="card adm-row"><div class="row"><b class="grow">👮 ' + esc(x.patente + ' ' + x.nome) + '</b><span class="pill ' + est[1] + '">' + est[0] + '</span></div>' +
             '<div class="small muted">' + esc(x.unidade) + ' · crachá ' + esc(x.cracha) + ' · ' + esc(x.telefone) + '</div>' +
-            '<div class="small">Válido até <b>' + esc(dday(x.valido_ate)) + '</b> · ' + (x.ligado ? 'conta ligada' : '⏳ à espera que crie conta com este número') + (x.ligado && !x.codigo_definido ? ' · sem código' : '') + '</div>' +
+            '<div class="small">Válido até <b>' + esc(dday(x.valido_ate)) + '</b> · ' + (x.ligado ? 'conta ligada' : '⏳ por activar') + (x.ligado && !x.codigo_definido ? ' · sem código' : '') + (x.convite_ate ? ' · 🔗 convite pendente até ' + esc(dt(x.convite_ate)) : '') + '</div>' +
             '<div class="small muted">' + esc(x.consultas) + ' consulta(s)' + (x.ultimo_acesso ? ' · último acesso ' + esc(dt(x.ultimo_acesso)) : '') + (x.desactivado_motivo ? ' · motivo: ' + esc(x.desactivado_motivo) : '') + '</div>' +
-            '<div class="row" style="margin-top:8px"><button class="btn ghost sm" data-ed="' + i + '">Editar / renovar</button><button class="btn ghost sm" data-ac="' + i + '">Acessos</button><button class="btn sm ' + (x.activo ? 'line' : '') + '" data-on="' + i + '">' + (x.activo ? 'Desactivar' : 'Reactivar') + '</button></div></div>';
+            '<div class="row" style="margin-top:8px"><button class="btn ghost sm" data-ed="' + i + '">Editar / renovar</button><button class="btn ghost sm" data-ac="' + i + '">Acessos</button>' + (x.activo && !x.expirado ? '<button class="btn ghost sm" data-cv="' + i + '">🔗 Convite</button>' : '') + '<button class="btn sm ' + (x.activo ? 'line' : '') + '" data-on="' + i + '">' + (x.activo ? 'Desactivar' : 'Reactivar') + '</button></div></div>';
         }).join('') : '<div class="card"><p class="muted">Ainda não há contas da polícia.</p></div>');
         $('#pNew').onclick = function () { POLADM.form(null, draw); };
         $$('[data-ed]').forEach(function (b) { b.onclick = function () { POLADM.form(l[+b.dataset.ed], draw); }; });
+        $$('[data-cv]').forEach(function (b) { b.onclick = function () { CONV.criar(l[+b.dataset.cv], draw); }; });
         $$('[data-ac]').forEach(function (b) { b.onclick = function () { POLADM.filtro = { policia_id: l[+b.dataset.ac].id, nome: l[+b.dataset.ac].nome }; ADM.tab = 'acessos'; go('admin'); }; });
         $$('[data-on]').forEach(function (b) {
           b.onclick = function () {
@@ -3741,7 +3751,7 @@ var NEAR = {
         '<span class="near-ic">' + VEH.html(x.c, x.cor, '', 'ct').replace('class="mk-v ', 'class="mk-v ct ') + '</span>' +
         '<span class="grow near-tx"><b>' + esc(r.mm || (CAT[x.c] || {}).nome || '') + '</b><small>' + VEH.swatch(x.c, x.cor) + esc(x.cor || '—') + ' · <span class="plate sm">' + esc(x.p || '—') + '</span></small>' +
         '<small>' + esc(r.nome || 'Parceiro') + (r.av ? ' · ★ ' + Number(r.av).toFixed(1).replace('.', ',') : ' · novo') + '</small></span>' +
-        '<span class="near-eta"><b>' + o.eta + ' min</b><small>' + NEAR.fmtD(o.d) + '</small></span></button>';
+        '<span class="near-eta"><b>' + o.eta + ' min</b><small>' + NEAR.fmtD(o.d) + '</small><small class="near-pr">' + PRICE.label(x.c) + '</small></span></button>';
     }).join('');
     $$('[data-nk]', l).forEach(function (b) { b.onclick = function () { NEAR.choose(b.dataset.nk); }; });
   },
@@ -3788,11 +3798,1364 @@ var NEAR = {
   }
 };
 
+/* ================= MOVAYAKO 1.1.4 — carteira do parceiro, pagamentos da taxa, convites, partilha ao vivo, «Cheguei bem», receitas (gestor) =================
+ * O passageiro vê UM preço (o servidor já soma a taxa fixa da plataforma). O parceiro vê o SEU valor («Recebe»); a taxa por viagem nunca aparece.
+ * WALLET   ecrã «Carteira e ganhos» do parceiro (saldo a entregar / a receber, como pagar, registar pagamento, viagens, movimentos), aviso e bloqueio
+ * PAYINFO  instruções de pagamento digital do passageiro (número da MOVAYAKO quando configurado)
+ * INVITE   «Convidar amigos» (código, link, WhatsApp/estado), «Tenho um código», aplicação automática do código vindo do link (?c=)
+ * LIVESHARE  link de acompanhamento ao vivo da viagem (família) + página pública ?seguir=<token>
+ * SAFECARD   cartão «Viagem segura ✔» (imagem) para partilhar depois de chegar
+ * REV      separador «💰 Receitas» na administração (taxas por dia/mês/categoria/parceiro, devido vs pago, pagamentos por confirmar, tarifas, definições) */
+
+/* ---------------- preços (estimativa local igual à regra do servidor) ---------------- */
+var PRICE = {
+  tariff: function (cat) { var c = (S.pickup && CITY.at(S.pickup)) || (S.me && CITY.at(S.me)); return CITY.tariff(c ? c.code : 'CHIMOIO', cat); },
+  // preço mínimo que o passageiro paga (valor mínimo do parceiro + taxa da plataforma) — sem mostrar a taxa
+  desde: function (cat) { var t = PRICE.tariff(cat); return t ? Math.round(+t.minimum_fare) + Math.round(+(t.booking_fee || 0)) : null; },
+  forCat: function (cat) {
+    var q = (S.quotes || []).filter(function (x) { return x.category_code === cat && !x.error; })[0];
+    if (q && S.pstate === 'route') return { v: +q.total_fare, exact: true };
+    if (S.route && S.pstate === 'route') { var c = CITY.at(S.pickup); return { v: CITY.estimate(c ? c.code : 'CHIMOIO', cat, S.route.distance_m, S.route.duration_s), exact: false }; }
+    var d = PRICE.desde(cat); return d ? { v: d, desde: true } : null;
+  },
+  label: function (cat) { var p = PRICE.forCat(cat); if (!p || p.v == null) return ''; return (p.desde ? 'desde ' : (p.exact ? '' : '≈ ')) + mzn(p.v); }
+};
+
+/* ---------------- carteira do parceiro ---------------- */
+var WALLET = {
+  data: null,
+  load: function () { return API.rpcOpt('app_parceiro_carteira', {}, null).then(function (w) { WALLET.data = w; return w; }); },
+  bannerHtml: function () {
+    var w = WALLET.data; if (!w || !w.bloqueio_activo || w.estado === 'ok') return '';
+    if (w.estado === 'bloqueado') return '<button class="safe-tip red wallet-tip" id="wTip">⛔ Tem <b>' + mzn(w.a_entregar) + '</b> por entregar à MOVAYAKO (limite ' + mzn(w.limite) + '). Pague e registe o pagamento para voltar a ficar online. <u>Abrir carteira</u></button>';
+    return '<button class="safe-tip warn wallet-tip" id="wTip">⚠️ Tem <b>' + mzn(w.a_entregar) + '</b> por entregar à MOVAYAKO. Ao passar ' + mzn(w.limite) + ' deixa de poder ficar online. <u>Pagar agora</u></button>';
+  },
+  bindBanner: function () { if ($('#wTip')) $('#wTip').onclick = function () { go('ganhos'); }; },
+  isDebt: function (e) { return !!e && ((e.body && e.body.hint === 'MV_DIVIDA') || /por entregar à MOVAYAKO/i.test(e.message || '')); },
+  blockModal: function (e) {
+    modal('<h2>⛔ Ainda não pode ficar online</h2><p class="small">' + esc(e.message || '') + '</p><div style="height:10px"></div><button class="btn" id="mPay">💳 Pagar e registar</button><button class="btn ghost" id="mNo" style="margin-top:8px">Fechar</button>', function (m) {
+      $('#mNo', m).onclick = closeModal; $('#mPay', m).onclick = function () { closeModal(); go('ganhos'); };
+    });
+  },
+  num: function (n) { return String(n || '').replace(/^\+?258/, '').replace(/(\d{2})(\d{3})(\d{4})/, '$1 $2 $3'); },
+  copy: function (txt) { try { navigator.clipboard.writeText(txt).then(function () { toast('Copiado: ' + txt); }, function () { toast(txt); }); } catch (e) { toast(txt); } },
+  EST: { pendente: ['À espera de confirmação', 'y'], confirmado: ['Confirmado', 'ok'], rejeitado: ['Rejeitado', 'red'] },
+  screen: function () {
+    page('Carteira e ganhos', function () { go('parceiro'); }, '<div class="spinner dk" style="margin:30px auto;display:block"></div>');
+    WALLET.load().then(function (w) {
+      if (!w) return API.rpc('app_driver_earnings').then(function () { $('#pg').innerHTML = '<div class="card">O servidor ainda não tem a carteira 1.1.4.</div>'; });
+      var cp = w.como_pagar || {}, g = w.ganhos || {}, nums = [];
+      if (cp.mpesa) nums.push(['M-Pesa', cp.mpesa]); if (cp.emola) nums.push(['e-Mola', cp.emola]);
+      var big = w.a_entregar > 0 ? ['A entregar à MOVAYAKO', w.a_entregar, w.estado === 'bloqueado' ? 'red' : (w.estado === 'aviso' ? 'warn' : '')] : (w.a_receber > 0 ? ['A receber da MOVAYAKO', w.a_receber, 'ok'] : ['Tudo em dia', 0, 'ok']);
+      var h = '<div class="wallet w114 ' + big[2] + '"><div class="small">' + big[0] + '</div><div class="big">' + mzn(big[1]) + '</div>' +
+        (w.bloqueio_activo ? '<div class="small">Limite para ficar online: ' + mzn(w.limite) + (w.estado === 'bloqueado' ? ' · <b>bloqueado</b>' : '') + '</div>' : '') +
+        (w.viagens_sem_taxa ? '<div class="small">🎁 ' + nv(w.viagens_sem_taxa, 'viagem sem desconto da MOVAYAKO', 'viagens sem desconto da MOVAYAKO') + '</div>' : '') + '</div>' +
+        '<div class="earn"><div><b>' + mzn((g.hoje || {}).recebe || 0) + '</b><span>Hoje · ' + nv((g.hoje || {}).viagens || 0, 'viagem', 'viagens') + '</span></div><div><b>' + mzn((g.semana || {}).recebe || 0) + '</b><span>Semana</span></div><div><b>' + mzn((g.mes || {}).recebe || 0) + '</b><span>Este mês</span></div></div>' +
+        '<p class="tiny muted" style="margin:-4px 0 12px">Valores que ficam para si.</p>';
+      if (w.a_entregar > 0 || (w.pagamentos || []).some(function (p) { return p.estado === 'pendente'; })) {
+        h += '<div class="card"><h3>💳 Como pagar</h3>' +
+          (nums.length ? nums.map(function (n) { return '<div class="kv"><span>' + n[0] + '</span><span><b>' + esc(WALLET.num(n[1])) + '</b> <button class="chip sm" data-cp="' + esc(n[1]) + '">Copiar</button></span></div>'; }).join('') +
+              (cp.titular ? '<div class="kv"><span>Nome na confirmação</span><b>' + esc(cp.titular) + '</b></div>' : '')
+            : '<p class="small muted">A MOVAYAKO ainda não indicou os números M-Pesa/e-Mola. Contacte a MOVAYAKO ou entregue no escritório.</p>') +
+          '<div class="kv"><span>Referência (escreva-a na mensagem)</span><span><b class="plate">' + esc(w.referencia) + '</b> <button class="chip sm" data-cp="' + esc(w.referencia) + '">Copiar</button></span></div>' +
+          '<ol class="small steps114"><li>Envie o valor por M-Pesa ou e-Mola' + (nums.length ? ' para o número acima' : '') + ' e escreva a referência <b>' + esc(w.referencia) + '</b>.</li><li>Quando chegar a SMS de confirmação, copie o código da transacção.</li><li>Registe aqui em baixo. A MOVAYAKO confirma e o saldo actualiza.</li></ol>' +
+          '<label>Valor enviado (MT)</label><input id="wV" inputmode="decimal" value="' + (w.a_entregar > 0 ? Math.ceil(w.a_entregar) : '') + '">' +
+          '<label>Por</label><div class="chips one" id="wM"><button class="chip on" data-m="mpesa">M-Pesa</button><button class="chip" data-m="emola">e-Mola</button></div>' +
+          '<label>Código da transacção (vem na SMS)</label><input id="wR" placeholder="ex.: 8H3K2L9M" autocapitalize="characters" autocomplete="off">' +
+          '<label>Número de onde enviou (opcional)</label><input id="wT" inputmode="tel" placeholder="84 123 4567">' +
+          '<div style="height:12px"></div><button class="btn" id="wGo">Registar pagamento</button>' +
+          (cp.automatico ? '<button class="btn ghost" id="wApi" style="margin-top:8px">Pagar automaticamente no telemóvel</button>' : '') + '</div>';
+      }
+      var pg = w.pagamentos || [];
+      if (pg.length) h += '<div class="card"><h3>Pagamentos registados</h3>' + pg.map(function (p) { var e = WALLET.EST[p.estado] || [p.estado, '']; return '<div class="list-item"><div class="grow"><b>' + mzn(p.valor) + ' · ' + esc(PAY[p.metodo] || p.metodo) + '</b><div class="small muted">' + dt(p.em) + ' · ref. ' + esc(p.referencia) + (p.motivo ? ' · ' + esc(p.motivo) : '') + '</div></div><span class="pill ' + e[1] + '">' + e[0] + '</span></div>'; }).join('') + '</div>';
+      var vg = w.viagens || [];
+      h += '<div class="card"><h3>Últimas viagens</h3>' + (vg.length ? vg.map(function (x) { return '<div class="list-item"><div class="grow"><b class="ell" style="display:block">#' + x.numero + ' ' + esc(x.destino || '') + '</b><div class="small muted">' + dt(x.em) + ' · ' + esc(PAY[x.metodo] || '') + '</div></div><span class="nowrap right"><small class="muted">Recebe</small><b style="display:block">' + mzn(x.recebe) + '</b></span></div>'; }).join('') : '<p class="muted">Ainda sem viagens com a tarifa nova.</p>') + '</div>';
+      var mv = w.movimentos || [];
+      if (mv.length) h += '<div class="card"><h3>Movimentos da carteira</h3>' + mv.map(function (x) { var cr = x.sentido === 'credito'; return '<div class="list-item"><div class="grow"><b>' + esc(String(x.texto || '').replace(/\bmpesa\b/g, 'M-Pesa').replace(/\bemola\b/g, 'e-Mola').replace(/\bnumerario\b/g, 'numerário')) + '</b><div class="small muted">' + dt(x.em) + '</div></div><b class="nowrap" style="color:' + (cr ? 'var(--ok-ink, var(--ok))' : 'var(--red-ink, var(--brand))') + '">' + (cr ? '+' : '−') + mzn(x.valor) + '</b></div>'; }).join('') + '</div>';
+      h += '<p class="tiny muted center">Viagens em numerário: o passageiro paga-lhe o preço que vê na app; a parte da MOVAYAKO fica aqui «a entregar».</p>';
+      $('#pg').innerHTML = h;
+      $$('[data-cp]').forEach(function (b) { b.onclick = function () { WALLET.copy(b.dataset.cp); }; });
+      var met = 'mpesa';
+      $$('#wM .chip').forEach(function (b) { b.onclick = function () { met = b.dataset.m; $$('#wM .chip').forEach(function (x) { x.classList.toggle('on', x === b); }); }; });
+      if ($('#wGo')) $('#wGo').onclick = function () {
+        var b = this, v = parseFloat(String($('#wV').value).replace(',', '.'));
+        if (!(v >= 10)) return toast('Indique o valor enviado.', true);
+        if (String($('#wR').value).replace(/[^A-Za-z0-9]/g, '').length < 6) return toast('Escreva o código da transacção que vem na SMS.', true);
+        busy(b, true);
+        API.rpc('app_parceiro_pagar_taxa', { p_valor: v, p_metodo: met, p_referencia: $('#wR').value, p_telefone: $('#wT').value || null })
+          .then(function () { toast('Pagamento registado. A MOVAYAKO vai confirmar.'); WALLET.screen(); })
+          .catch(function (e) { busy(b, false); toast(errMsg(e), true); });
+      };
+      if ($('#wApi')) $('#wApi').onclick = function () {
+        var b = this; busy(b, true);
+        API.rpc('app_parceiro_pagar_api', { p_valor: Math.ceil(w.a_entregar), p_msisdn: $('#wT').value || accountPhone() }).then(function () { busy(b, false); toast('Confirme o pagamento no seu telemóvel (PIN).'); }).catch(function (e) { busy(b, false); toast(errMsg(e), true); });
+      };
+    }).catch(function (e) { $('#pg').innerHTML = '<div class="card">' + esc(errMsg(e)) + '</div>'; });
+  }
+};
+SCREENS.ganhos = function () { WALLET.screen(); };
+
+/* ---------------- pagamento digital do passageiro ---------------- */
+var PAYINFO = {
+  // devolve o texto de instruções; quando a MOVAYAKO configurou os números e o destino «movayako», indica o número
+  html: function (t) {
+    var c = CFG.remote || {}, para = c.pagamento_digital_para || 'parceiro', n = t.payment_method === 'emola' ? c.pagamento_emola_numero : (t.payment_method === 'mpesa' ? c.pagamento_mpesa_numero : '');
+    if (para === 'movayako' && n) return 'Envie <b>' + mzn(t.final_fare) + '</b> por ' + esc(PAY[t.payment_method]) + ' para o número da MOVAYAKO <b>' + esc(WALLET.num(n)) + '</b>' + (c.pagamento_titular ? ' (' + esc(c.pagamento_titular) + ')' : '') + ' e escreva aqui o código da transacção (vem na SMS).';
+    return 'Envie <b>' + mzn(t.final_fare) + '</b> por ' + esc(PAY[t.payment_method]) + ' para o número do parceiro' + ((t.driver || {}).phone ? ' <b>' + esc(WALLET.num(t.driver.phone)) + '</b>' : '') + ' e escreva aqui o código da transacção (vem na SMS).';
+  }
+};
+
+/* ---------------- convites ---------------- */
+var INVITE = {
+  capture: function () {
+    try { var m = /[?&]c=([A-Za-z0-9]{4,12})/.exec(location.search); if (m) LS.set('convite', m[1].toUpperCase()); } catch (e) {}
+  },
+  // depois de entrar/registar: aplica o código guardado (uma vez)
+  applyPending: function () {
+    var c = LS.get('convite', null); if (!c || !API.session) return;
+    API.rpcOpt('app_indicacao_usar', { p_codigo: c }, '__no').then(function (r) {
+      if (r === '__no') return; LS.set('convite', null);
+      if (r && r.ok) toast('🎁 Convite de ' + (r.convidado_por || 'um amigo') + ' registado. Obrigado!');
+    }).catch(function () { LS.set('convite', null); });
+  },
+  text: function (r) {
+    var isD = S.role === 'motorista';
+    return (isD ? '🚗 Conduz carro, moto ou txopela em Chimoio? Ganhe com a MOVAYAKO — pedidos no telemóvel, segurança com selfie e SOS. '
+                : '🛵 Viaje seguro em Chimoio com a MOVAYAKO: carro, moto e txopela, preço antes de pedir, parceiro verificado e SOS. ') +
+      'Baixe aqui: ' + r.link + ' · Use o meu código: ' + r.codigo;
+  },
+  screen: function () {
+    var back = function () { boot(); };
+    page('Convidar amigos', back, '<div class="spinner dk" style="margin:30px auto;display:block"></div>');
+    API.rpc('app_indicacao_meu').then(function (r) {
+      var isD = S.role === 'motorista';
+      var prem = r.premios_activos ? (isD ? '<p class="small">🎁 Por cada ' + esc(r.parceiro_n) + ' parceiros que convidar e fizerem a 1.ª viagem, ganha ' + esc(r.viagens_sem_taxa_premio) + ' viagens em que fica com o valor todo.</p>'
+                                         : '<p class="small">🎁 Quem usar o seu código ganha ' + mzn(r.desconto_mt) + ' de desconto na 1.ª viagem.</p>') : '';
+      var h = '<div class="card center invite114"><div style="font-size:42px">🎁</div><h2>Partilhe a MOVAYAKO</h2><p class="small muted">Envie o seu link por WhatsApp ou ponha no estado. Quem entrar pelo seu link fica registado como seu convidado.</p>' +
+        '<div class="code114">' + esc(r.codigo) + '</div><button class="chip" id="iCp">Copiar código</button>' + prem +
+        '<div style="height:10px"></div><button class="btn wa" id="iWa">📲 Enviar por WhatsApp</button><button class="btn dark" id="iSt" style="margin-top:8px">🟢 Pôr no estado do WhatsApp</button><button class="btn ghost" id="iSh" style="margin-top:8px">📤 Partilhar de outra forma</button></div>' +
+        '<div class="earn"><div><b>' + esc(r.convidados) + '</b><span>Convidados</span></div><div><b>' + esc(r.com_viagem) + '</b><span>Já viajaram' + (isD ? ' / conduziram' : '') + '</span></div>' + (r.viagens_sem_taxa != null ? '<div><b>' + esc(r.viagens_sem_taxa) + '</b><span>Viagens sem desconto</span></div>' : '') + '</div>' +
+        (r.convidado_por ? '<p class="small muted center">Foi convidado por ' + esc(r.convidado_por) + '.</p>' : '') +
+        (r.pode_usar_codigo ? '<div class="card"><h3>Tem um código de convite?</h3><div class="row"><input id="iCode" placeholder="Código do amigo" autocapitalize="characters"><button class="btn dark sm" id="iUse" style="flex:0 0 auto;width:auto">Usar</button></div><p class="tiny muted">Só nos primeiros dias depois de criar a conta.</p></div>' : '');
+      $('#pg').innerHTML = h;
+      var txt = INVITE.text(r);
+      $('#iCp').onclick = function () { WALLET.copy(r.codigo); };
+      $('#iWa').onclick = function () { shareText(txt, true); };
+      $('#iSt').onclick = function () { SAFECARD.inviteImage(r).then(function (f) { SAFECARD.shareFile(f, txt); }); };
+      $('#iSh').onclick = function () { shareText(txt); };
+      if ($('#iUse')) $('#iUse').onclick = function () {
+        var b = this; busy(b, true);
+        API.rpc('app_indicacao_usar', { p_codigo: $('#iCode').value }).then(function (x) { toast('Convite de ' + (x.convidado_por || 'amigo') + ' registado'); INVITE.screen(); }).catch(function (e) { busy(b, false); toast(errMsg(e), true); });
+      };
+    }).catch(function (e) { $('#pg').innerHTML = '<div class="card">' + esc(errMsg(e)) + '</div>'; });
+  }
+};
+SCREENS.convidar = function () { INVITE.screen(); };
+
+/* ---------------- partilhar a viagem ao vivo ---------------- */
+var LIVESHARE = {
+  links: {},
+  base: function () { var u = (CFG.remote || {}).partilha_url || 'https://zanogey.github.io/movayako/'; return u.replace(/\/?$/, '/') + 'app/'; },
+  link: function (t) {
+    var k = LIVESHARE.links[t.id];
+    if (k && k.exp > Date.now()) return Promise.resolve(k.url);
+    return API.rpc('create_trip_share_link', { p_trip_id: t.id }).then(function (tok) {
+      var url = LIVESHARE.base() + '?seguir=' + tok; LIVESHARE.links[t.id] = { url: url, exp: Date.now() + 100 * 60000 }; return url;
+    });
+  },
+  text: function (t, url) {
+    var d = t.driver || {}, v = d.vehicle || {};
+    return '📍 Acompanhe a minha viagem MOVAYAKO ao vivo: ' + url + (v.plate ? ' · ' + [v.make, v.model, v.colour].filter(Boolean).join(' ') + ' · matrícula ' + v.plate : '') + (d.name ? ' · parceiro ' + d.name.split(' ')[0] : '') + ' · destino: ' + (t.destination_address || '');
+  },
+  share: function (t, trusted) {
+    LIVESHARE.link(t).then(function (url) { var x = LIVESHARE.text(t, url); trusted ? SAFE.shareTrusted(x) : shareText(x); })
+      .catch(function () { var x = tripShareText(t); trusted ? SAFE.shareTrusted(x) : shareText(x); });
+  },
+  token: function () { var m = /[?&]seguir=([0-9a-f]{64})/.exec(location.search || ''); return m ? m[1] : null; },
+  // página pública (família): sem conta, só com o link
+  follow: function (tok) {
+    S.screen = 'seguir';
+    app().innerHTML = '<div class="mapwrap follow114"><div id="map"></div><div class="fl-top"><div class="city-chip">' + logoHtml('fLogo') + '</div><div class="city-chip">📍 Acompanhar viagem</div></div><div class="sheet" id="sheet"><div class="grab"><i></i></div><div class="body" id="fb"><div class="center" style="padding:16px"><div class="spinner dk"></div></div></div></div></div>';
+    makeSheet($('#sheet'), [330, 'max'], 0, function () {});
+    var first = true, timer = null;
+    MAPV.create($('#map'), [-19.1164, 33.4833], 14);
+    var draw = function (r) {
+      var fb = $('#fb'); if (!fb) return;
+      if (!r) { fb.innerHTML = '<div class="status-title">Link terminado</div><p class="small muted">Este acompanhamento já não está disponível (a viagem terminou há mais de 30 minutos ou o link expirou).</p><a class="btn" href="' + esc(LIVESHARE.base().replace(/app\/$/, '')) + '">Conhecer a MOVAYAKO</a>'; clearInterval(timer); return; }
+      var v = r.veiculo || {}, est = r.estado_viagem, fim = est === 'concluida';
+      var T = { procura_motorista: 'À procura de parceiro…', aceite: 'Parceiro a caminho da recolha', motorista_a_caminho: 'Parceiro a caminho da recolha', motorista_chegou: 'Parceiro no local de recolha', passageiro_recolhido: 'Em viagem', em_andamento: 'Em viagem', concluida: '✅ Chegou ao destino', cancelada: 'Viagem cancelada' };
+      if (r.posicao) { MAPV.marker('drv', r.posicao, VEH.html(r.categoria || 'mova_car', v.cor, v.matricula), { rotIn: r.posicao.rumo }); }
+      else MAPV.marker('drv', null);
+      if (r.destino_pos) MAPV.marker('b', r.destino_pos, '<div class="mk-b">B</div>');
+      if (first && (r.posicao || r.destino_pos)) { MAPV.fit([r.posicao, r.destino_pos].filter(Boolean), { top: 90, bottom: 300, left: 50, right: 50 }); first = false; }
+      fb.innerHTML = '<div class="status-title">' + esc(T[est] || r.estado || '') + '</div>' +
+        '<p class="small muted" style="margin:2px 0 10px">Viagem MOVAYAKO #' + esc(r.numero) + (fim && r.concluida_em ? ' · chegou às ' + esc(dt(r.concluida_em)) : (r.posicao && r.posicao.em ? ' · posição de ' + esc(dt(r.posicao.em)) : '')) + '</p>' +
+        (v.matricula ? '<div class="kv"><span>Veículo</span><span>' + esc([v.marca, v.modelo, v.cor].filter(Boolean).join(' ')) + ' · <span class="plate">' + esc(v.matricula) + '</span></span></div>' : '') +
+        (r.motorista_nome ? '<div class="kv"><span>Parceiro</span><b>' + esc(r.motorista_nome) + '</b></div>' : '') +
+        '<div class="kv"><span>Destino</span><span>' + esc(r.destino || '—') + '</span></div>' +
+        (fim ? '' : '<p class="tiny muted" style="margin-top:8px">Actualiza sozinho. Em perigo ligue 119 (polícia).</p><a class="btn line sm" href="tel:119" style="margin-top:6px">📞 Polícia 119</a>');
+      if (fim || est === 'cancelada') clearInterval(timer);
+    };
+    var tick = function () { API.rpcAnon('get_shared_trip_v2', { p_token: tok }).then(draw).catch(function () { var fb = $('#fb'); if (fb && first) fb.innerHTML = '<p class="small muted">Sem ligação. A tentar de novo…</p>'; }); };
+    tick(); timer = setInterval(tick, 5000);
+  }
+};
+
+/* ---------------- cartão «Viagem segura ✔» ---------------- */
+var SAFECARD = {
+  canvas: function (w, h) { var c = document.createElement('canvas'); c.width = w; c.height = h; return c; },
+  round: function (g, x, y, w, h, r) { g.beginPath(); g.moveTo(x + r, y); g.arcTo(x + w, y, x + w, y + h, r); g.arcTo(x + w, y + h, x, y + h, r); g.arcTo(x, y + h, x, y, r); g.arcTo(x, y, x + w, y, r); g.closePath(); },
+  brand: function () { return getComputedStyle(document.documentElement).getPropertyValue('--brand').trim() || '#E60023'; },
+  make: function (t) {
+    var c = SAFECARD.canvas(1080, 1350), g = c.getContext('2d'), B = SAFECARD.brand();
+    var gr = g.createLinearGradient(0, 0, 0, 1350); gr.addColorStop(0, '#0f1115'); gr.addColorStop(1, '#1d2230'); g.fillStyle = gr; g.fillRect(0, 0, 1080, 1350);
+    g.fillStyle = B; g.beginPath(); g.arc(540, 420, 190, 0, Math.PI * 2); g.fill();
+    g.strokeStyle = '#fff'; g.lineWidth = 34; g.lineCap = 'round'; g.lineJoin = 'round'; g.beginPath(); g.moveTo(450, 425); g.lineTo(520, 495); g.lineTo(645, 360); g.stroke();
+    g.fillStyle = '#fff'; g.textAlign = 'center';
+    g.font = '800 92px Inter, system-ui, sans-serif'; g.fillText('Viagem segura ✔', 540, 730);
+    g.font = '500 46px Inter, system-ui, sans-serif'; g.fillStyle = '#c9ced8';
+    g.fillText('Cheguei bem com a MOVAYAKO', 540, 805);
+    var cat = (CAT[t.category_code] || {}).nome || 'MOVAYAKO', d = parseTs(t.completed_at) || Date.now();
+    var when = new Date(d).toLocaleString('pt-PT', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit', timeZone: TZ });
+    g.font = '600 40px Inter, system-ui, sans-serif'; g.fillStyle = '#fff';
+    g.fillText(cat + ' · ' + when + ((t.driver || {}).name ? ' · ' + t.driver.name.split(' ')[0] + ' ★' : ''), 540, 885);
+    SAFECARD.round(g, 140, 960, 800, 170, 40); g.fillStyle = 'rgba(255,255,255,.08)'; g.fill();
+    g.font = '600 36px Inter, system-ui, sans-serif'; g.fillStyle = '#e8eaef';
+    g.fillText('Parceiro verificado · selfie de segurança · SOS', 540, 1030);
+    g.fillText('Código de recolha em cada viagem', 540, 1085);
+    g.font = '800 60px Inter, system-ui, sans-serif'; g.fillStyle = B; g.fillText('MOVAYAKO', 540, 1230);
+    g.font = '500 32px Inter, system-ui, sans-serif'; g.fillStyle = '#aab0bd'; g.fillText('Chimoio · carro · moto · txopela', 540, 1280);
+    return c;
+  },
+  inviteImage: function (r) {
+    var c = SAFECARD.canvas(1080, 1920), g = c.getContext('2d'), B = SAFECARD.brand();
+    g.fillStyle = '#0f1115'; g.fillRect(0, 0, 1080, 1920);
+    g.fillStyle = B; SAFECARD.round(g, 90, 300, 900, 900, 80); g.fill();
+    g.fillStyle = '#fff'; g.textAlign = 'center'; g.font = '800 110px Inter, system-ui, sans-serif'; g.fillText('MOVAYAKO', 540, 560);
+    g.font = '600 56px Inter, system-ui, sans-serif'; g.fillText('Carro · Moto · Txopela', 540, 660); g.fillText('em Chimoio', 540, 740);
+    g.font = '500 44px Inter, system-ui, sans-serif'; g.fillText('Preço antes de pedir · SOS · selfie', 540, 860);
+    g.font = '800 64px Inter, system-ui, sans-serif'; g.fillText('Código: ' + r.codigo, 540, 1060);
+    g.fillStyle = '#fff'; g.font = '600 48px Inter, system-ui, sans-serif'; g.fillText('Baixe em', 540, 1400);
+    g.font = '700 50px Inter, system-ui, sans-serif'; g.fillStyle = '#c9ced8'; g.fillText(r.link.replace(/^https?:\/\//, '').replace(/\?.*$/, ''), 540, 1480);
+    return new Promise(function (res) { c.toBlob(function (b) { res(new File([b], 'MOVAYAKO-convite.png', { type: 'image/png' })); }, 'image/png'); });
+  },
+  file: function (t) { var c = SAFECARD.make(t); return new Promise(function (res) { c.toBlob(function (b) { res(new File([b], 'MOVAYAKO-viagem-segura.png', { type: 'image/png' })); }, 'image/png'); }); },
+  shareFile: function (f, txt) {
+    if (navigator.canShare && navigator.canShare({ files: [f] })) return navigator.share({ files: [f], text: txt }).catch(function () {});
+    // APK (WebView) e navegadores sem partilha de ficheiros: mostra a imagem para guardar + partilha o texto
+    var u = URL.createObjectURL(f);
+    modal('<img src="' + u + '" alt="Cartão para partilhar" style="width:100%;border-radius:14px"><p class="tiny muted">Mantenha o dedo na imagem para a guardar e depois ponha no estado do WhatsApp.</p><div class="row"><a class="btn ghost" href="' + u + '" download="' + esc(f.name) + '">⬇️ Guardar</a><button class="btn wa" id="mWa">WhatsApp</button></div><button class="btn ghost" id="mNo" style="margin-top:8px">Fechar</button>', function (m) {
+      $('#mNo', m).onclick = closeModal; $('#mWa', m).onclick = function () { shareText(txt, true); };
+    });
+  },
+  share: function (t) {
+    var link = ((CFG.remote || {}).partilha_url || 'https://zanogey.github.io/movayako/');
+    var go2 = function (code) {
+      var txt = '✔ Cheguei bem com a MOVAYAKO (' + ((CAT[t.category_code] || {}).nome || '') + '). Viagens seguras em Chimoio: ' + link + (code ? '?c=' + code + ' · código ' + code : '');
+      SAFECARD.file(t).then(function (f) { SAFECARD.shareFile(f, txt); });
+    };
+    API.rpcOpt('app_indicacao_meu', {}, null).then(function (r) { go2(r && r.codigo); }).catch(function () { go2(null); });
+  }
+};
+
+/* ---------------- administração: receitas ---------------- */
+var REV = {
+  f: { desde: null, ate: null, sub: 'painel' },
+  bar: function (rows, key, lab) {
+    var mx = Math.max.apply(null, rows.map(function (r) { return +r[key] || 0; }).concat([1]));
+    return rows.map(function (r) { return '<div class="bar114"><span>' + esc(lab(r)) + '</span><i style="width:' + Math.max(2, (+r[key] || 0) / mx * 100) + '%"></i><b>' + mzn(r[key]) + '</b></div>'; }).join('');
+  },
+  screen: function (body) {
+    var subs = [['painel', 'Painel'], ['pagamentos', 'Pagamentos'], ['parceiros', 'Parceiros'], ['tarifas', 'Tarifas'], ['definicoes', 'Definições']];
+    body.innerHTML = '<div class="chips one" id="rvS">' + subs.map(function (s) { return '<button class="chip ' + (REV.f.sub === s[0] ? 'on' : '') + '" data-s="' + s[0] + '">' + s[1] + '</button>'; }).join('') + '</div><div id="rvB" style="margin-top:10px"><div class="center" style="padding:20px"><div class="spinner dk"></div></div></div>';
+    $$('#rvS .chip').forEach(function (b) { b.onclick = function () { REV.f.sub = b.dataset.s; REV.screen(body); }; });
+    var B = $('#rvB'), fail = function (e) { B.innerHTML = '<div class="card"><p class="muted">' + esc(errMsg(e)) + '</p></div>'; };
+    if (REV.f.sub === 'pagamentos') return REV.pagamentos(B, fail);
+    if (REV.f.sub === 'tarifas') return REV.tarifas(B, fail);
+    if (REV.f.sub === 'definicoes') return REV.definicoes(B, fail);
+    ADM.rpc('app_admin_receitas', { p_desde: REV.f.desde, p_ate: REV.f.ate }).then(function (r) {
+      var t = r.totais || {}, d = r.devido || {};
+      if (REV.f.sub === 'parceiros') return REV.parceiros(B, r);
+      var k = function (n, l) { return '<div><b>' + n + '</b><span>' + esc(l) + '</span></div>'; };
+      B.innerHTML = '<div class="row"><input type="date" id="rvD1" value="' + esc(r.periodo.desde) + '"><input type="date" id="rvD2" value="' + esc(r.periodo.ate) + '"><button class="btn dark sm" id="rvGo" style="flex:0 0 auto;width:auto">Ver</button></div>' +
+        '<div class="earn adm-k" style="margin-top:10px">' + k(mzn(t.receita_liquida), 'Receita da MOVAYAKO') + k(t.viagens, 'Viagens') + k(mzn(t.taxas), 'Taxas') + '</div>' +
+        '<div class="earn adm-k">' + k(mzn(t.pago_passageiros), 'Pago pelos passageiros') + k(mzn(t.parceiros), 'Para os parceiros') + k(mzn(t.descontos), 'Descontos (convites)') + '</div>' +
+        '<div class="card rev114"><h3>Devido e pago</h3><div class="kv"><span>Por entregar pelos parceiros (agora)</span><b style="color:var(--red-ink)">' + mzn(d.por_entregar_total) + '</b></div>' +
+          '<div class="kv"><span>Pago pelos parceiros no período</span><b style="color:var(--ok-ink, var(--ok))">' + mzn(d.pago_no_periodo) + '</b></div>' +
+          '<div class="kv"><span>Pagamentos por confirmar</span><b>' + (d.pendentes || {}).n + ' · ' + mzn((d.pendentes || {}).valor) + '</b></div>' +
+          '<div class="kv"><span>A MOVAYAKO deve aos parceiros</span><b>' + mzn(d.a_pagar_parceiros) + '</b></div>' +
+          (d.erros_contabilidade ? '<div class="kv"><span>⚠️ Viagens com erro de contabilidade</span><b>' + d.erros_contabilidade + '</b></div>' : '') +
+          ((d.pendentes || {}).n ? '<button class="btn sm" id="rvPend" style="margin-top:8px">Confirmar pagamentos (' + d.pendentes.n + ')</button>' : '') + '</div>' +
+        '<div class="card"><h3>Por categoria</h3>' + ((r.por_categoria || []).length ? REV.bar(r.por_categoria, 'taxas', function (x) { return ((CAT[x.categoria] || {}).nome || x.categoria) + ' · ' + x.viagens; }) : '<p class="muted small">Sem viagens no período.</p>') + '</div>' +
+        '<div class="card"><h3>Por dia</h3>' + ((r.por_dia || []).length ? REV.bar(r.por_dia.slice(0, 31), 'liquida', function (x) { return x.dia.slice(8, 10) + '/' + x.dia.slice(5, 7) + ' · ' + x.viagens; }) : '<p class="muted small">—</p>') + '</div>' +
+        '<div class="card"><h3>Por mês</h3>' + ((r.por_mes || []).length ? REV.bar(r.por_mes, 'liquida', function (x) { return x.mes.slice(5) + '/' + x.mes.slice(0, 4) + ' · ' + x.viagens; }) : '<p class="muted small">—</p>') + '</div>' +
+        '<div class="card"><h3>Convites</h3><div class="kv"><span>Registados</span><b>' + (r.indicacoes || {}).total + '</b></div><div class="kv"><span>Com 1.ª viagem</span><b>' + (r.indicacoes || {}).com_viagem + '</b></div><div class="kv"><span>Prémios</span><b>' + ((r.config || {}).indicacao_premios_activos ? 'ligados' : 'desligados') + '</b></div></div>' +
+        '<p class="tiny muted center">A taxa da plataforma só aparece aqui. O passageiro vê um preço único; o parceiro vê o que recebe.</p>';
+      $('#rvGo').onclick = function () { REV.f.desde = $('#rvD1').value || null; REV.f.ate = $('#rvD2').value || null; REV.screen(body); };
+      if ($('#rvPend')) $('#rvPend').onclick = function () { REV.f.sub = 'pagamentos'; REV.screen(body); };
+    }).catch(fail);
+  },
+  parceiros: function (B, r) {
+    var l = r.por_parceiro || [];
+    B.innerHTML = '<p class="tiny muted">Saldo: negativo = o parceiro deve à MOVAYAKO; positivo = a MOVAYAKO deve ao parceiro.</p>' + (l.length ? l.map(function (x, i) {
+      return '<div class="card adm-row"><div class="row"><div class="grow" style="min-width:0"><b>' + (x.online ? '🟢 ' : '') + esc(x.nome || '—') + '</b><div class="small muted">' + esc(x.telefone || '') + ' · ref. ' + esc(x.referencia) + '</div></div>' +
+        '<span class="pill ' + (x.bloqueado ? 'red' : (x.a_entregar > 0 ? 'y' : 'ok')) + '">' + (x.a_entregar > 0 ? 'deve ' + mzn(x.a_entregar) : (x.a_receber > 0 ? 'a receber ' + mzn(x.a_receber) : 'em dia')) + '</span></div>' +
+        '<div class="small" style="margin-top:6px">' + x.viagens + ' viagem(ns) no período · taxas ' + mzn(x.taxas) + ' · recebeu ' + mzn(x.recebeu) + (x.pendente ? ' · ⏳ ' + mzn(x.pendente) + ' por confirmar' : '') + '</div>' +
+        '<button class="btn ghost sm" data-ac="' + i + '" style="margin-top:6px">Registar acerto</button></div>';
+    }).join('') : '<div class="card"><p class="muted">Sem movimentos.</p></div>');
+    $$('[data-ac]', B).forEach(function (b) { b.onclick = function () { REV.acerto(l[+b.dataset.ac], function () { REV.screen($('#admBody')); }); }; });
+  },
+  acerto: function (x, done) {
+    modal('<h2>Acerto · ' + esc(x.nome) + '</h2><p class="small muted">Saldo actual: ' + mzn(x.saldo) + '</p><label>Tipo</label><select id="aT"><option value="recebido_do_parceiro">Recebi do parceiro (em mão)</option><option value="pago_ao_parceiro">Paguei ao parceiro</option><option value="ajuste_credito">Ajuste a favor do parceiro</option><option value="ajuste_debito">Ajuste contra o parceiro</option></select>' +
+      '<label>Valor (MT)</label><input id="aV" inputmode="decimal"><label>Nota (obrigatória)</label><input id="aN" placeholder="ex.: entregou no escritório em 26/12"><div style="height:12px"></div><div class="row"><button class="btn ghost" id="aNo">Cancelar</button><button class="btn" id="aOk">Guardar</button></div>', function (m) {
+      $('#aNo', m).onclick = closeModal;
+      $('#aOk', m).onclick = function () {
+        var b = this; busy(b, true);
+        ADM.rpc('app_admin_acerto_parceiro', { p_driver: x.driver_id, p_valor: parseFloat(String($('#aV', m).value).replace(',', '.')), p_tipo: $('#aT', m).value, p_nota: $('#aN', m).value })
+          .then(function (r) { closeModal(); toast('Acerto registado. Saldo: ' + mzn(r.saldo)); done(); }).catch(function (e) { busy(b, false); toast(errMsg(e), true); });
+      };
+    });
+  },
+  pagamentos: function (B, fail) {
+    var est = REV.f.pest || 'pendente';
+    ADM.rpc('app_admin_pagamentos_taxa', { p_estado: est }).then(function (l) {
+      B.innerHTML = '<div class="chips one" id="rvP">' + [['pendente', 'Por confirmar'], ['confirmado', 'Confirmados'], ['rejeitado', 'Rejeitados'], ['todos', 'Todos']].map(function (s) { return '<button class="chip ' + (est === s[0] ? 'on' : '') + '" data-p="' + s[0] + '">' + s[1] + '</button>'; }).join('') + '</div>' +
+        '<p class="tiny muted" style="margin:8px 0">Antes de confirmar, veja o pagamento no extracto da conta M-Pesa/e-Mola da MOVAYAKO (valor, código e nome). A SMS do parceiro não chega.</p>' +
+        (l.length ? l.map(function (p, i) {
+          var e = WALLET.EST[p.estado] || [p.estado, ''];
+          return '<div class="card adm-row"><div class="row"><div class="grow"><b>' + mzn(p.valor) + ' · ' + esc(PAY[p.metodo] || p.metodo) + '</b><div class="small muted">' + esc(p.nome) + ' · ' + esc(p.telefone || '') + '</div></div><span class="pill ' + e[1] + '">' + e[0] + '</span></div>' +
+            '<div class="small" style="margin-top:6px">Código: <b class="plate">' + esc(p.referencia) + '</b> · ref. parceiro ' + esc(p.referencia_parceiro) + (p.telefone_origem ? ' · de ' + esc(p.telefone_origem) : '') + ' · ' + dt(p.em) + '</div>' +
+            '<div class="small muted">Saldo do parceiro: ' + mzn(p.saldo) + (p.motivo ? ' · ' + esc(p.motivo) : '') + '</div>' +
+            (p.estado === 'pendente' ? '<div class="row" style="margin-top:8px"><button class="btn line sm" data-no="' + i + '">Rejeitar</button><button class="btn ok sm" data-ok="' + i + '">✔ Confirmar</button></div>' : '') + '</div>';
+        }).join('') : '<div class="card"><p class="muted">Nada aqui.</p></div>');
+      $$('#rvP .chip').forEach(function (b) { b.onclick = function () { REV.f.pest = b.dataset.p; REV.pagamentos(B, fail); }; });
+      $$('[data-ok]', B).forEach(function (b) { b.onclick = function () { var p = l[+b.dataset.ok]; busy(b, true); ADM.rpc('app_admin_pagamento_taxa_decidir', { p_id: p.id, p_confirmar: true, p_motivo: null }).then(function (r) { toast('Confirmado. Saldo de ' + p.nome + ': ' + mzn(r.saldo)); REV.pagamentos(B, fail); }).catch(function (e) { busy(b, false); toast(errMsg(e), true); }); }; });
+      $$('[data-no]', B).forEach(function (b) { b.onclick = function () { var p = l[+b.dataset.no];
+        modal('<h2>Rejeitar pagamento</h2><p class="small">' + mzn(p.valor) + ' · ' + esc(p.referencia) + ' · ' + esc(p.nome) + '</p><label>Motivo (o parceiro vê)</label><input id="mM" placeholder="ex.: código não aparece no extracto"><div style="height:12px"></div><div class="row"><button class="btn ghost" id="mNo">Voltar</button><button class="btn" id="mOk">Rejeitar</button></div>', function (m) {
+          $('#mNo', m).onclick = closeModal;
+          $('#mOk', m).onclick = function () { var bb = this; busy(bb, true); ADM.rpc('app_admin_pagamento_taxa_decidir', { p_id: p.id, p_confirmar: false, p_motivo: $('#mM', m).value }).then(function () { closeModal(); toast('Rejeitado'); REV.pagamentos(B, fail); }).catch(function (e) { busy(bb, false); toast(errMsg(e), true); }); };
+        }); }; });
+    }).catch(fail);
+  },
+  tarifas: function (B, fail) {
+    ADM.rpc('app_admin_tarifas').then(function (l) {
+      B.innerHTML = '<p class="tiny muted">O valor mínimo cobre os primeiros km; depois cobra-se o preço por km. A taxa da plataforma soma-se UMA vez por viagem ao preço do passageiro (o parceiro recebe a tarifa inteira).</p>' + l.map(function (t, i) {
+        return '<div class="card"><h3>' + esc((CAT[t.categoria] || {}).nome || t.categoria) + ' · ' + esc(t.cidade) + '</h3>' +
+          '<div class="row"><div><label>Mínimo (MT)</label><input data-f="minimo" data-i="' + i + '" inputmode="decimal" value="' + esc(+t.minimo) + '"></div><div><label>Km incluídos</label><input data-f="km" data-i="' + i + '" inputmode="decimal" value="' + esc(t.km_incluidos != null ? +t.km_incluidos : 1) + '"></div></div>' +
+          '<div class="row"><div><label>Preço por km</label><input data-f="kmv" data-i="' + i + '" inputmode="decimal" value="' + esc(+t.por_km) + '"></div><div><label>Taxa plataforma</label><input data-f="taxa" data-i="' + i + '" inputmode="decimal" value="' + esc(+t.taxa) + '"></div></div>' +
+          '<div class="small muted" style="margin-top:6px">' + (t.exemplos || []).map(function (e) { return e.km + ' km: parceiro ' + mzn(e.parceiro) + ' · passageiro ' + mzn(e.passageiro); }).join('<br>') + '</div>' +
+          '<button class="btn dark sm" data-sv="' + i + '" style="margin-top:8px">Guardar ' + esc((CAT[t.categoria] || {}).nome || '') + '</button></div>';
+      }).join('');
+      $$('[data-sv]', B).forEach(function (b) { b.onclick = function () {
+        var i = b.dataset.sv, t = l[i], v = function (f) { return parseFloat(String($('[data-f="' + f + '"][data-i="' + i + '"]', B).value).replace(',', '.')); };
+        busy(b, true);
+        ADM.rpc('app_admin_tarifa_guardar', { p_cidade: t.cidade, p_categoria: t.categoria, p_minimo: v('minimo'), p_km_incluidos: v('km'), p_por_km: v('kmv'), p_taxa: v('taxa') })
+          .then(function () { toast('Tarifa guardada. Vale para os próximos pedidos.'); REV.tarifas(B, fail); }).catch(function (e) { busy(b, false); toast(errMsg(e), true); });
+      }; });
+    }).catch(fail);
+  },
+  definicoes: function (B, fail) {
+    ADM.rpc('app_admin_receitas', {}).then(function (r) {
+      var c = r.config || {}, s = function (k) { return c[k] == null ? '' : c[k]; };
+      B.innerHTML = '<div class="card"><h3>Números para receber</h3><label>M-Pesa da MOVAYAKO</label><input id="dMp" inputmode="tel" value="' + esc(s('pagamento_mpesa_numero')) + '" placeholder="84 123 4567">' +
+        '<label>e-Mola da MOVAYAKO</label><input id="dEm" inputmode="tel" value="' + esc(s('pagamento_emola_numero')) + '" placeholder="86 123 4567"><label>Nome do titular (aparece na confirmação)</label><input id="dTi" value="' + esc(s('pagamento_titular')) + '">' +
+        '<label>Viagens pagas por M-Pesa/e-Mola</label><select id="dPara"><option value="parceiro"' + (c.pagamento_digital_para !== 'movayako' ? ' selected' : '') + '>O passageiro paga ao parceiro (como numerário)</option><option value="movayako"' + (c.pagamento_digital_para === 'movayako' ? ' selected' : '') + '>O passageiro paga à MOVAYAKO (eu pago ao parceiro no acerto)</option></select></div>' +
+        '<div class="card"><h3>Dívida dos parceiros</h3><label>Limite para ficar online (MT)</label><input id="dLim" inputmode="decimal" value="' + esc(s('divida_limite_mt')) + '"><label>Avisar a partir de (MT)</label><input id="dAv" inputmode="decimal" value="' + esc(s('divida_aviso_mt')) + '">' +
+        '<label class="chk"><input type="checkbox" id="dBlq"' + (c.divida_bloqueio_activo ? ' checked' : '') + '> Bloquear automaticamente acima do limite</label></div>' +
+        '<div class="card"><h3>Prémios de convites</h3><label class="chk"><input type="checkbox" id="dPr"' + (c.indicacao_premios_activos ? ' checked' : '') + '> Prémios ligados (o registo de convites está sempre ligado)</label>' +
+        '<label>Desconto na 1.ª viagem do convidado (MT, pago pela MOVAYAKO)</label><input id="dDe" inputmode="decimal" value="' + esc(s('indicacao_desconto_passageiro_mt')) + '">' +
+        '<div class="row"><div><label>Parceiros convidados (N)</label><input id="dN" inputmode="numeric" value="' + esc(s('indicacao_parceiro_n')) + '"></div><div><label>Viagens sem taxa</label><input id="dK" inputmode="numeric" value="' + esc(s('indicacao_parceiro_viagens_sem_taxa')) + '"></div></div></div>' +
+        '<div class="card"><h3>Pagamento automático (M-Pesa/e-Mola API)</h3><p class="small muted">' + (c.pagamentos_api_activo ? 'Ligado: ' + esc(c.pagamentos_api_fornecedor) : 'Desligado. Precisa de contrato com a Vodacom/Movitel (ou um agregador) e das chaves; ver notas técnicas 1.1.4.') + '</p></div>' +
+        '<button class="btn" id="dSave">Guardar definições</button>';
+      $('#dSave').onclick = function () {
+        var b = this; busy(b, true);
+        var n = function (id) { return parseFloat(String($(id).value).replace(',', '.')); };
+        var sets = [['pagamento_mpesa_numero', $('#dMp').value.replace(/\s/g, '')], ['pagamento_emola_numero', $('#dEm').value.replace(/\s/g, '')], ['pagamento_titular', $('#dTi').value.trim()],
+          ['pagamento_digital_para', $('#dPara').value], ['divida_limite_mt', n('#dLim')], ['divida_aviso_mt', n('#dAv')], ['divida_bloqueio_activo', $('#dBlq').checked],
+          ['indicacao_premios_activos', $('#dPr').checked], ['indicacao_desconto_passageiro_mt', n('#dDe')], ['indicacao_parceiro_n', n('#dN')], ['indicacao_parceiro_viagens_sem_taxa', n('#dK')]]
+          .filter(function (x) { return JSON.stringify(x[1]) !== JSON.stringify(c[x[0]]); });
+        sets.reduce(function (p, x) { return p.then(function () { return ADM.rpc('app_admin_config_guardar', { p_chave: x[0], p_valor: x[1] }); }); }, Promise.resolve())
+          .then(function () { busy(b, false); toast(sets.length ? 'Definições guardadas (' + sets.length + ')' : 'Nada mudou'); RCFG.load && RCFG.load(); REV.definicoes(B, fail); })
+          .catch(function (e) { busy(b, false); toast(errMsg(e), true); });
+      };
+    }).catch(fail);
+  }
+};
+
+/* ================= MOVAYAKO 1.1.5 — reforço de segurança (cliente) =================
+ * - Verificação em 2 passos (TOTP do Supabase Auth) para gestor e polícia: activar, pedir o código quando o servidor exige (hint MV_MFA)
+ * - Convite de uso único da polícia: link «…/app/#policia-convite=<64 hex>» (guardado só nesta sessão do navegador e retirado do endereço)
+ * - Verificação da integridade dos registos (cadeia SHA-256) pelo gestor
+ * - Impede abrir a app dentro de molduras de outros sites (protecção contra «clickjacking»)
+ */
+(function () { try { if (window.top !== window.self) { document.documentElement.style.display = 'none'; window.top.location = window.self.location.href; } } catch (e) { document.documentElement.style.display = 'none'; } })();
+
+var MFA = {
+  jwt: function () { try { var p = API.session.access_token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/'); while (p.length % 4) p += '='; return JSON.parse(decodeURIComponent(escape(atob(p)))); } catch (e) { return {}; } },
+  aal: function () { return MFA.jwt().aal || 'aal1'; },
+  user: function () { return API.fresh().then(function () { return API.req('GET', '/auth/v1/user', null, true); }); },
+  factores: function () { return MFA.user().then(function (u) { return (u && u.factors) || []; }); },
+  verificar: function (fid, code) {
+    return API.fresh().then(function () { return API.req('POST', '/auth/v1/factors/' + fid + '/challenge', {}, true); })
+      .then(function (c) { return API.req('POST', '/auth/v1/factors/' + fid + '/verify', { challenge_id: c.id, code: code }, true); })
+      .then(function (s) { API.saveSession(s); return s; });
+  },
+  /* pede o código (ou activa, se ainda não houver factor) e resolve quando a sessão fica em aal2 */
+  garantir: function (inscrever) {
+    return MFA.factores().then(function (fs) {
+      var v = fs.filter(function (f) { return f.status === 'verified' && f.factor_type === 'totp'; })[0];
+      if (!v) return MFA.activar(inscrever);
+      return new Promise(function (ok, ko) {
+        modal('<h2>🔐 Verificação em 2 passos</h2><p class="small muted">Abra a aplicação autenticadora (Google Authenticator, Microsoft Authenticator, Authy…) e escreva o código de 6 algarismos da MOVAYAKO.</p>' +
+          '<input id="mfC" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="000000" style="font-size:24px;letter-spacing:6px;text-align:center">' +
+          '<div class="row" style="margin-top:12px"><button class="btn ghost" id="mfNo">Cancelar</button><button class="btn" id="mfOk">Confirmar</button></div>', function (m) {
+          var c = $('#mfC', m); setTimeout(function () { c.focus(); }, 50);
+          $('#mfNo', m).onclick = function () { closeModal(); ko(new Error('Verificação em 2 passos cancelada.')); };
+          $('#mfOk', m).onclick = function () {
+            var b = this, code = c.value.replace(/\D/g, '');
+            if (code.length !== 6) return toast('Escreva os 6 algarismos.', true);
+            busy(b, true);
+            MFA.verificar(v.id, code).then(function () { closeModal(); ok(); }).catch(function (e) { busy(b, false); c.value = ''; toast(/invalid|expired|Invalid TOTP/i.test(e.message || '') ? 'Código errado ou expirado. Tente o código actual.' : errMsg(e), true); });
+          };
+        });
+      });
+    });
+  },
+  activar: function (obrigatoria) {
+    return MFA.factores().then(function (fs) {
+      // limpa tentativas de activação que ficaram a meio (factores não verificados)
+      return Promise.all(fs.filter(function (f) { return f.status !== 'verified'; }).map(function (f) { return API.req('DELETE', '/auth/v1/factors/' + f.id, null, true).catch(function () {}); }));
+    }).then(function () {
+      return API.req('POST', '/auth/v1/factors', { factor_type: 'totp', friendly_name: 'MOVAYAKO ' + new Date().toISOString().slice(0, 16), issuer: 'MOVAYAKO' }, true);
+    }).then(function (f) {
+      return new Promise(function (ok, ko) {
+        var qr = f && f.totp && f.totp.qr_code, sec = f && f.totp && f.totp.secret;
+        if (qr && /^data:image\/svg\+xml;utf-8,/.test(qr)) qr = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(qr.replace(/^data:image\/svg\+xml;utf-8,/, ''));   // o Supabase devolve SVG sem codificar ('#' partiria a imagem)
+        modal('<h2>🔐 Activar verificação em 2 passos</h2>' + (obrigatoria ? '<p class="pill y">Obrigatória para esta área</p>' : '') +
+          '<p class="small">1) Instale uma aplicação autenticadora (Google Authenticator, Microsoft Authenticator ou Authy).<br>2) Leia este código QR com ela (ou escreva a chave).<br>3) Escreva o código de 6 algarismos que aparece.</p>' +
+          (qr ? '<div class="center"><img src="' + esc(qr) + '" alt="Código QR" style="width:200px;height:200px;background:#fff;border-radius:12px;padding:8px"></div>' : '') +
+          '<p class="tiny muted center" style="word-break:break-all">Chave: <b>' + esc(sec || '') + '</b></p>' +
+          '<input id="mfC" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="000000" style="font-size:24px;letter-spacing:6px;text-align:center">' +
+          '<p class="tiny muted">Guarde bem o telemóvel com a aplicação: sem ele não consegue entrar nesta área (o gestor da MOVAYAKO pode repor no servidor).</p>' +
+          '<div class="row" style="margin-top:10px"><button class="btn ghost" id="mfNo">Cancelar</button><button class="btn" id="mfOk">Activar</button></div>', function (m) {
+          $('#mfNo', m).onclick = function () { API.req('DELETE', '/auth/v1/factors/' + f.id, null, true).catch(function () {}); closeModal(); ko(new Error('Activação cancelada.')); };
+          $('#mfOk', m).onclick = function () {
+            var b = this, code = $('#mfC', m).value.replace(/\D/g, '');
+            if (code.length !== 6) return toast('Escreva os 6 algarismos.', true);
+            busy(b, true);
+            MFA.verificar(f.id, code).then(function () { closeModal(); toast('Verificação em 2 passos activada ✔'); ok(); })
+              .catch(function (e) { busy(b, false); toast(/invalid|expired|Invalid TOTP/i.test(e.message || '') ? 'Código errado. Confirme a hora do telemóvel e tente o código actual.' : errMsg(e), true); });
+          };
+        });
+      });
+    });
+  },
+  gerir: function () {
+    MFA.factores().then(function (fs) {
+      var v = fs.filter(function (f) { return f.status === 'verified' && f.factor_type === 'totp'; })[0];
+      modal('<h2>🔐 Verificação em 2 passos</h2>' +
+        (v ? '<p class="pill ok">Activa</p><p class="small muted">Para entrar na administração ou na área da polícia é pedido o código de 6 algarismos da aplicação autenticadora, além do seu código pessoal.</p>' +
+             (MFA.aal() === 'aal2' ? '<button class="btn line sm" id="mfDel">Desactivar</button>' : '<p class="tiny muted">Para desactivar, confirme primeiro um código.</p>')
+           : '<p class="pill y">Não activa</p><p class="small muted">Recomendado: protege esta área mesmo que alguém descubra a palavra-passe e o código.</p><button class="btn" id="mfAdd">Activar agora</button>') +
+        '<button class="btn ghost" id="mfX" style="margin-top:10px">Fechar</button>', function (m) {
+        $('#mfX', m).onclick = closeModal;
+        if ($('#mfAdd', m)) $('#mfAdd', m).onclick = function () { closeModal(); MFA.activar(false).catch(function (e) { toast(errMsg(e), true); }); };
+        if ($('#mfDel', m)) $('#mfDel', m).onclick = function () {
+          if (!confirm('Desactivar a verificação em 2 passos?')) return;
+          API.req('DELETE', '/auth/v1/factors/' + v.id, null, true).then(function () { closeModal(); toast('Desactivada'); return API.refresh(); }).catch(function (e) { toast(errMsg(e), true); });
+        };
+      });
+    }).catch(function (e) { toast(errMsg(e), true); });
+  }
+};
+
+/* o servidor exige 2 passos (hint MV_MFA / MV_MFA_INSCREVER): pede o código e repete a chamada uma vez */
+(function (orig) {
+  API.rpc = function (fn, args, retried) {
+    return orig.call(API, fn, args, retried).catch(function (e) {
+      var h = e && e.body && e.body.hint;
+      if ((h === 'MV_MFA' || h === 'MV_MFA_INSCREVER') && !retried) {
+        return MFA.garantir(h === 'MV_MFA_INSCREVER').then(function () { return orig.call(API, fn, args, true); });
+      }
+      throw e;
+    });
+  };
+})(API.rpc);
+
+/* ---------- convite de uso único da polícia ---------- */
+var CONV = {
+  KEY: 'mv_conv',
+  extrair: function (txt) { var m = /([0-9a-f]{64})/i.exec(String(txt || '')); return m ? m[1].toLowerCase() : null; },
+  ler: function () {
+    try {
+      var m = /policia-convite=([0-9a-f]{64})/i.exec(location.hash || '');
+      if (m) { sessionStorage.setItem(CONV.KEY, m[1].toLowerCase()); history.replaceState(null, '', location.pathname + location.search); }
+    } catch (e) {}
+  },
+  pend: function () { try { return sessionStorage.getItem(CONV.KEY); } catch (e) { return null; } },
+  limpar: function () { try { sessionStorage.removeItem(CONV.KEY); } catch (e) {} },
+  pedir: function () {
+    modal('<h2>👮 Convite da polícia</h2><p class="small muted">Cole aqui o link (ou o código) do convite que o gestor da MOVAYAKO lhe enviou. É de uso único e válido 24 horas.</p><textarea id="cvT" rows="3" placeholder="https://zanogey.github.io/movayako/app/#policia-convite=…"></textarea>' +
+      '<div class="row" style="margin-top:10px"><button class="btn ghost" id="cvNo">Cancelar</button><button class="btn" id="cvOk">Continuar</button></div>', function (m) {
+      $('#cvNo', m).onclick = closeModal;
+      $('#cvOk', m).onclick = function () { var c = CONV.extrair($('#cvT', m).value); if (!c) return toast('Convite inválido: copie o link completo.', true); try { sessionStorage.setItem(CONV.KEY, c); } catch (e) {} closeModal(); go('policiaConvite'); };
+    });
+  },
+  criar: function (x, done) {
+    ADM.rpc('app_admin_policia_convite', { p_id: x.id }).then(function (r) {
+      var ate = dt(r.expira_em);
+      var txt = 'MOVAYAKO — convite para activar a sua conta da polícia (' + (x.patente || '') + ' ' + (x.nome || '') + ').\n' +
+        'Uso único, válido até ' + ate + '.\n1) Entre na MOVAYAKO com a conta do número ' + (x.telefone || '') + ' (crie-a se ainda não tiver).\n' +
+        '2) Abra este link no mesmo telemóvel: ' + r.link + '\n   (na app: toque 7 vezes na versão → «Tenho um convite da polícia» → cole o link)\n3) Escolha o seu código pessoal.\nNão reencaminhe esta mensagem.';
+      modal('<h2>🔗 Convite criado</h2><p class="small">Para <b>' + esc((x.patente || '') + ' ' + x.nome) + '</b> · ' + esc(x.telefone) + '</p><p class="small muted">Uso único · válido até <b>' + esc(ate) + '</b>. Um convite anterior por usar deixou de valer. O link sozinho não mostra dados: só serve a quem entrar com a conta deste número.</p>' +
+        '<textarea readonly rows="4" style="font-size:12px">' + esc(r.link) + '</textarea>' +
+        '<div class="row" style="margin-top:10px"><button class="btn ghost sm" id="cvCp">Copiar mensagem</button><button class="btn sm" id="cvWa">Enviar por WhatsApp</button></div><button class="btn ghost" id="cvX" style="margin-top:8px">Fechar</button>', function (m) {
+        $('#cvX', m).onclick = function () { closeModal(); if (done) done(); };
+        $('#cvCp', m).onclick = function () { try { navigator.clipboard.writeText(txt).then(function () { toast('Copiado'); }, function () { toast(txt); }); } catch (e) { toast(txt); } };
+        $('#cvWa', m).onclick = function () { var tel = String(x.telefone || '').replace(/\D/g, ''); openExternal('https://wa.me/' + tel + '?text=' + encodeURIComponent(txt)); };
+      });
+    }).catch(function (e) { toast(errMsg(e), true); });
+  }
+};
+CONV.ler();
+
+SCREENS.policiaConvite = function () {
+  var conv = CONV.pend();
+  var back = function () { CONV.limpar(); if (API.session && S.role) boot0(); else go('escolha'); };
+  if (!conv) return back();
+  if (!API.session) {
+    page('Convite da polícia', back, '<div class="card"><h2>👮 Convite da polícia</h2><p class="muted">Entre primeiro na MOVAYAKO com a conta do <b>seu</b> número de telemóvel (crie-a se ainda não tiver). Depois o convite abre sozinho.</p><button class="btn" id="cvIn">Entrar / criar conta</button></div>');
+    $('#cvIn').onclick = function () { if (!S.role) { S.role = 'passageiro'; LS.set('role', S.role); } go('auth', { mode: 'entrar' }); };
+    return;
+  }
+  page('Convite da polícia', back, '<div class="center" style="padding:40px"><div class="spinner dk"></div></div>');
+  API.rpc('app_policia_convite_ver', { p_convite: conv }).then(function (v) {
+    if (S.screen !== 'policiaConvite') return;
+    if (!v || !v.valido) { CONV.limpar(); page('Convite da polícia', back, '<div class="card"><h2>Convite inválido</h2><p class="muted">' + esc((v && v.mensagem) || 'Este convite não é válido.') + '</p></div>'); return; }
+    if (!v.telefone_confere) {
+      page('Convite da polícia', back, '<div class="card"><h2>Conta diferente</h2><p class="muted">Este convite é para o número <b>' + esc(v.telefone) + '</b>. Saia e entre com a conta MOVAYAKO desse número; depois abra o convite outra vez.</p><button class="btn" id="cvOut">Sair e entrar com outro número</button></div>');
+      $('#cvOut').onclick = function () { API.logout().then(function () { go('auth', { mode: 'entrar' }); }); };
+      return;
+    }
+    page('Convite da polícia', back, '<div class="card pol-head"><div class="pol-badge">👮</div><div><b>' + esc((v.patente || '') + ' ' + (v.nome || '')) + '</b><small>' + esc(v.unidade || '') + ' · convite válido até ' + esc(dt(v.expira_em)) + '</small></div></div>' +
+      '<div class="card"><h2>Escolha o seu código pessoal</h2><p class="small muted">8 a 64 caracteres (letras e algarismos), sem sequências como 12345678. Só esta conta o pode usar; a MOVAYAKO não o consegue ver nem recuperar.</p>' +
+      '<label>Código novo</label><input id="c1" type="password" autocomplete="new-password"><label>Repita o código</label><input id="c2" type="password" autocomplete="new-password"><div style="height:14px"></div><button class="btn" id="cGo">Activar conta da polícia</button>' +
+      '<p class="tiny muted">Recomendado depois: «🔐 Verificação em 2 passos» na área da polícia.</p></div>');
+    $('#cGo').onclick = function () {
+      var b = this, a = $('#c1').value, c = $('#c2').value;
+      if (a.length < 8) return toast('O código tem de ter pelo menos 8 caracteres.', true);
+      if (a !== c) return toast('Os dois códigos não são iguais.', true);
+      busy(b, true);
+      API.rpc('app_policia_aceitar_convite', { p_convite: conv, p_codigo: a }).then(function (r) {
+        if (!r || !r.ok) { busy(b, false); return toast((r && r.mensagem) || 'Não foi possível activar.', true); }
+        CONV.limpar(); POL.token = r.token;
+        return API.rpc('app_policia_estado').then(function (st) { POL.info = st; toast('Conta da polícia activada ✔'); go('policia'); });
+      }).catch(function (e) { busy(b, false); toast(errMsg(e), true); });
+    };
+  }).catch(function (e) { page('Convite da polícia', back, '<div class="card"><h2>Não foi possível abrir</h2><p class="muted">' + esc(errMsg(e)) + '</p></div>'); });
+};
+
+/* depois de entrar, um convite pendente abre antes do resto */
+var boot0 = boot;
+boot = function () { if (CONV.pend() && API.session) return go('policiaConvite'); return boot0.apply(this, arguments); };
+
+/* ---------- integridade dos registos (gestor) ---------- */
+var REGV = {
+  ver: function () {
+    ADM.rpc('app_admin_registo_verificar').then(function (r) {
+      var ln = function (t, x) { return '<div class="card"><b>' + t + '</b><div class="small">' + (x.ok ? '✅ Íntegro' : '⚠️ PROBLEMA DETECTADO') + ' · ' + esc(x.encadeadas) + ' linha(s) encadeadas' + (x.sem_hash_anteriores_a_1_1_5 ? ' · ' + esc(x.sem_hash_anteriores_a_1_1_5) + ' anteriores à 1.1.5' : '') + '</div>' +
+        (x.ok ? '' : '<div class="small" style="color:var(--red,#c00)">Alteradas: ' + esc(x.alteradas) + ' · elos partidos: ' + esc(x.elos_partidos) + ' · ramos: ' + esc(x.ramos) + '</div>') + '</div>'; };
+      modal('<h2>🧾 Integridade dos registos</h2><p class="small muted">Cada registo guarda a impressão digital (SHA-256) do anterior. Qualquer alteração ou remoção, mesmo feita directamente na base de dados, parte a cadeia e aparece aqui.</p>' +
+        ln('Registo de acessos ao cofre (polícia e gestor)', r.cofre) + ln('Registo da administração', r.admin) +
+        '<p class="tiny muted">Verificado em ' + esc(dt(r.verificado_em)) + '</p><button class="btn ghost" id="rvX">Fechar</button>', function (m) { $('#rvX', m).onclick = closeModal; });
+    }).catch(function (e) { toast(errMsg(e), true); });
+  }
+};
+
+/* ---------- documentos dos parceiros (BI, carta…) vistos pelo gestor: cada abertura fica registada no cofre ---------- */
+(function (orig) {
+  ADM.view = function (bucket, path) {
+    if (bucket === CFG.documentsBucket && path && path !== 'presencial' && ADM.token) {
+      return API.rpc('app_cofre_foto', { p_papel: 'admin', p_token: ADM.token, p_processo: null, p_motivo: 'Verificação de documentos do parceiro', p_bucket: bucket, p_path: path, p_trip_id: null })
+        .then(function () { return orig(bucket, path); })
+        .catch(function (e) { if (/Pasta não permitida|PGRST202|Could not find/i.test(errMsg(e))) return orig(bucket, path); toast(errMsg(e), true); });
+    }
+    return orig(bucket, path);
+  };
+})(ADM.view);
+if (typeof ACCAO === 'object') { ACCAO.ver_documento = '🪪 Viu documento'; ACCAO.bloqueado_24h = ACCAO.bloqueado_24h || '⛔ Bloqueado 24 h'; }
+
+/* MOVAYAKO 1.1.6 — lugares de Chimoio (módulo isolado; só embrulha funções existentes, não altera outros ficheiros)
+ *  • LUG.set/LUG.load: lê pop [10] e categoria [11] de app_locais_todos; renova a cache antiga (formato 1.1.0) logo à primeira abertura
+ *  • LUG.search (sem rede / resposta imediata): acentos, x/ch, nh/ny, w/u, ç/ss/s, z/s, erros de 1 letra, várias palavras em qualquer ordem,
+ *    categorias («bomba», «hospital», «igreja», «chapa», «farmácia»… → os mais perto), «perto de X», ruas; ordena por nome + popularidade + distância
+ *  • pesquisa: ao escrever, Guardados e Recentes que correspondem aparecem primeiro; botão «Sugerir local»; atribuição das fontes
+ *  • destino com posição aproximada → abre o pino nesse sítio para o passageiro acertar o ponto exacto antes de pedir
+ *  • «Sugerir local» (passageiro): marca no mapa + nome/tipo/referência → app_lugar_sugerir (pendente até o administrador aprovar);
+ *    sem a função no servidor guarda no telemóvel e envia mais tarde
+ *  • Administração: separador «📍 Lugares» com as sugestões pendentes (Aprovar / Duplicado / Rejeitar)
+ */
+var LUG116 = {
+  fon: function (k) {   // = chave_fon no servidor
+    return String(k || '').replace(/c([ei])/g, 's$1').replace(/z/g, 's').replace(/k/g, 'c').replace(/(^|[^c])h/g, '$1').replace(/([a-z])\1+/g, '$1');
+  },
+  CATS: [
+    [/^(hospita|hosp)/, ['Hospital', 'Centro de saúde', 'Clínica']],
+    [/^(centro de saude|posto de saude|saude|clinica|consultorio|medico)/, ['Centro de saúde', 'Clínica', 'Hospital']],
+    [/^(bomba|combust|gasolina|gasoleo)/, ['Bomba de combustível']],
+    [/^(igreja|paroquia|templo|catedral|capela|mesquita|masjid)/, ['Igreja/Mesquita']],
+    [/^(mercado|feira|bazar)$/, ['Mercado']],
+    [/^(terminal|capa|capas|paragem|macimbombo|autocaro|transporte)/, ['Terminal', 'Paragem']],
+    [/^(banco|bancos)$/, ['Banco']], [/^(atm|multibanco|caixa)/, ['Multibanco', 'Banco']], [/^farmacia/, ['Farmácia']],
+    [/^(escola|escolas|colegio|primaria|secundaria)$/, ['Escola']], [/^(universidade|faculdade)/, ['Universidade']],
+    [/^(hotel|hoteis|pensao|lodge|residencial|dormir)/, ['Hotel', 'Pensão/Lodge']], [/^(restaurante|comer|take ?aua)/, ['Restaurante', 'Café']],
+    [/^(bar|bares|barraca)$/, ['Bar', 'Discoteca']], [/^(policia|esquadra|prm)/, ['Polícia']], [/^(supermercado|super|loja)/, ['Supermercado', 'Comércio', 'Loja']],
+    [/^cemiterio/, ['Cemitério']], [/^(estacao|comboio|cfm)/, ['Estação']], [/^(campo|estadio|futebol)/, ['Estádio', 'Desporto']]
+  ],
+  PERTO: /^(perto|junto|ao lado|atras|atrás|em frente|frente|defronte|próximo|proximo)\s+((d[eoa]s?|à|ao|a|aos|às)\s+)?/i,
+  TIPOS: ['Loja', 'Mercado', 'Banca/Barraca', 'Restaurante', 'Bar', 'Escola', 'Igreja/Mesquita', 'Centro de saúde', 'Farmácia', 'Paragem', 'Terminal',
+          'Bomba de combustível', 'Instituição', 'Hotel', 'Pensão/Lodge', 'Campo/Desporto', 'Oficina', 'Bairro/Zona', 'Rua', 'Outro'],
+  score: function (x, k, kf, toks, cats) {
+    var s = 0;
+    for (var i = 0; i < x.keys.length; i++) {
+      var key = x.keys[i], kfx = x.fon[i], v = 0;
+      if (key === k) v = 100; else if (kfx === kf) v = 95; else if (key.indexOf(k) === 0) v = 90; else if (kfx.indexOf(kf) === 0) v = 86;
+      else if (key.indexOf(' ' + k) >= 0) v = 80; else if (kfx.indexOf(' ' + kf) >= 0) v = 76; else if (key.indexOf(k) >= 0) v = 66;
+      else if (k.length >= 4 && (lev1(key.slice(0, k.length), k) || lev1(key.slice(0, k.length + 1), k) || lev1(kfx.slice(0, kf.length), kf))) v = 58;
+      if (v > s) s = v;
+    }
+    if (!s && toks.length >= 2) {
+      var all = x.keys.join(' | ') + ' | ' + x.fon.join(' | ');
+      if (toks.every(function (t) { return all.indexOf(t) >= 0 || all.indexOf(LUG116.fon(t)) >= 0; })) s = 82;
+    }
+    if (cats && cats.indexOf(x.type) >= 0) s = Math.max(s, 78);
+    return s;
+  },
+  search: function (q, near) {
+    if (!LUG.list) return null;
+    var perto = LUG116.PERTO.test(String(q).trim()), raw = String(q).trim().replace(LUG116.PERTO, '');
+    var k = chave(raw); if (k.length < 2 && !/^[0-9]$/.test(k)) return [];
+    var kf = LUG116.fon(k), cats = null;
+    LUG116.CATS.forEach(function (c) { if (!cats && c[0].test(k)) cats = c[1]; });
+    var toks = k.split(' ').filter(function (t) { return t.length >= 2 && ['de', 'do', 'da', 'dos', 'das', 'em', 'no', 'na'].indexOf(t) < 0; });
+    var out = [];
+    LUG.list.forEach(function (x) {
+      if (!x.fon) x.fon = x.keys.map(LUG116.fon);
+      var s = LUG116.score(x, k, kf, toks, cats); if (!s) return;
+      s += Math.min(x.pop || 0, 10) * 0.6 - (x.prio || 0) * 1.2 - (x.aprox ? 1 : 0);
+      if (near) { var d = haversine(near, x); s -= (cats && cats.indexOf(x.type) >= 0) ? Math.min(30, d / 250) : Math.min(10, d / 1200); }
+      out.push({ s: s, x: x });
+    });
+    out.sort(function (a, b) { return b.s - a.s; });
+    var res = out.slice(0, 8).map(function (o) { return LUG.fmt(o.x); });
+    if (perto && out.length) {
+      var a = out[0].x;
+      var viz = LUG.list.filter(function (x) { return x !== a && !x.aprox && !LUG_AREA[x.type] && !LUG_SKIP_MAP[x.type] && x.type !== 'Monte' && haversine(a, x) <= 600; })
+        .sort(function (p, r) { return haversine(a, p) - haversine(a, r); }).slice(0, 6)
+        .map(function (x) { var f = LUG.fmt(x, 'perto de ' + a.name); f.address += ' · ' + km(haversine(a, x)) + ' de ' + a.name; return f; });
+      res = [LUG.fmt(a)].concat(viz);
+    }
+    return res.length ? res : null;
+  },
+  // Guardados/Recentes que correspondem ao que se escreve
+  meus: function (q) {
+    var k = chave(q), kf = LUG116.fon(k); if (k.length < 2) return [];
+    var m = function (x) { var n = chave((x.name || '') + ' ' + (x.address || '')); return n.indexOf(k) >= 0 || LUG116.fon(n).indexOf(kf) >= 0; };
+    var sv = (PL.saved || []).filter(m).slice(0, 3).map(function (x) { return { x: x, ic: x.kind === 'casa' ? '🏠' : x.kind === 'trabalho' ? '💼' : '⭐' }; });
+    var rc = (PL.recent || []).filter(m).filter(function (x) { return !sv.some(function (s) { return s.x.name === x.name; }); }).slice(0, 3).map(function (x) { return { x: x, ic: '🕘' }; });
+    return sv.concat(rc);
+  },
+  pick: function (mode, x) {   // = pickRes() de openSearch
+    closeSearch();
+    if (/^save-/.test(mode)) { var kind = mode.slice(5); PL.save(kind, kind === 'casa' ? 'Casa' : 'Trabalho', x).then(function () { toast((kind === 'casa' ? 'Casa' : 'Trabalho') + ' guardado'); }); if (S.screen === 'passageiro' && S.pstate === 'idle') pIdle(); return; }
+    if (mode === 'pick') { setPickup(x, x.name || x.address); MAPV.setView(x, 16); if (S.pstate === 'route') showRoute(); return; }
+    chooseDest(x);
+  },
+  fila: function () { return LS.get('lug116_fila', []); },
+  enviar: function (s) {
+    return API.rpcOpt('app_lugar_sugerir', { p_nome: s.nome, p_tipo: s.tipo, p_lat: s.lat, p_lon: s.lon, p_referencia: s.ref || null, p_papel: s.papel || null }, '__falta');
+  },
+  despejar: function () {   // envia sugestões guardadas no telemóvel quando o servidor já tiver a função
+    var f = LUG116.fila(); if (!f.length || !API.session) return;
+    var s = f[0];
+    LUG116.enviar(s).then(function (r) { if (r === '__falta') return; LS.set('lug116_fila', LUG116.fila().slice(1)); setTimeout(LUG116.despejar, 1500); }).catch(function () {});
+  },
+  sugerir: function (nome) {
+    if (!API.session) { toast('Entre na sua conta para sugerir um local.', true); return; }
+    if (S.screen !== 'passageiro' || !MAPV.m || typeof pickDestOnMap !== 'function') { toast('Abra o mapa do passageiro para marcar o local.', true); return; }
+    var back = S.pstate;
+    pickDestOnMap();
+    S.pstate = 'pickdest';
+    $('#sb').innerHTML = '<h3 style="margin-top:4px">Sugerir um local</h3><p class="small muted">Mova o mapa até o pino ficar em cima do local (portão, porta ou paragem).</p>' +
+      '<div class="row" style="margin-top:10px"><button class="btn ghost" id="sgNo">Voltar</button><button class="btn" id="sgOk">É aqui</button></div>';
+    $('#sgNo').onclick = function () { pIdle(); };
+    $('#sgOk').onclick = function () {
+      var c = MAPV.center();
+      modal('<h2>Sugerir local</h2><p class="small muted">' + esc(GEO.reverse(c)) + '</p>' +
+        '<label>Nome do local</label><input id="sgN" maxlength="120" value="' + esc(nome || '') + '" placeholder="Ex.: Barraca do Sr. João">' +
+        '<label>Tipo</label><select id="sgT">' + LUG116.TIPOS.map(function (t) { return '<option>' + esc(t) + '</option>'; }).join('') + '</select>' +
+        '<label>Referência (opcional)</label><input id="sgR" maxlength="300" placeholder="Ex.: ao lado da bomba Galp, portão azul">' +
+        '<p class="tiny muted">O administrador da MOVAYAKO confirma antes de aparecer para todos.</p>' +
+        '<div class="row" style="margin-top:10px"><button class="btn ghost" id="sgC">Cancelar</button><button class="btn" id="sgE">Enviar</button></div>', function (m) {
+        $('#sgC', m).onclick = closeModal;
+        $('#sgE', m).onclick = function () {
+          var b = this, s = { nome: $('#sgN', m).value.trim(), tipo: $('#sgT', m).value, ref: $('#sgR', m).value.trim(), lat: c.lat, lon: c.lon, papel: S.role === 'parceiro' ? 'parceiro' : 'passageiro', em: Date.now() };
+          if (s.nome.length < 2) return toast('Escreva o nome do local.', true);
+          busy(b, true);
+          LUG116.enviar(s).then(function (r) {
+            closeModal(); pIdle();
+            if (r === '__falta') { var f = LUG116.fila(); f.push(s); LS.set('lug116_fila', f.slice(-20)); toast('Sugestão guardada no telemóvel; será enviada quando o serviço estiver activo.'); return; }
+            if (r && r.ja_existe) toast('Esse local já existe: «' + r.nome + '». Obrigado!');
+            else toast('Obrigado! O administrador vai confirmar o local.');
+          }).catch(function (e) { busy(b, false); toast(errMsg(e), true); });
+        };
+      });
+    };
+  },
+  // separador da administração
+  admin: function (body) {
+    var est = LUG116.aEst || 'pendente';
+    body.innerHTML = '<div class="seg" id="lgE">' + [['pendente', 'Pendentes'], ['aprovado', 'Aprovadas'], ['rejeitado', 'Rejeitadas']].map(function (t) { return '<button data-e="' + t[0] + '" class="' + (est === t[0] ? 'on' : '') + '">' + t[1] + '</button>'; }).join('') +
+      '</div><div id="lgL"><div class="center" style="padding:30px"><div class="spinner dk"></div></div></div>';
+    $$('#lgE button', body).forEach(function (b) { b.onclick = function () { LUG116.aEst = b.dataset.e; LUG116.admin(body); }; });
+    ADM.rpc('app_admin_lugares_sugestoes', { p_estado: est }).then(function (l) {
+      var L = $('#lgL', body); if (!L) return;
+      if (!l || !l.length) { L.innerHTML = '<div class="card"><p class="muted">Sem sugestões ' + (est === 'pendente' ? 'pendentes' : est === 'aprovado' ? 'aprovadas' : 'rejeitadas') + '.</p></div>'; return; }
+      L.innerHTML = l.map(function (s, i) {
+        return '<div class="card"><b>' + esc(s.nome) + '</b> <span class="pill">' + esc(s.tipo) + '</span>' +
+          '<p class="small muted">' + esc(s.referencia || '') + (s.referencia ? '<br>' : '') + 'Por ' + esc(s.autor_nome || '—') + ' (' + esc(s.autor_papel || '?') + ') · ' + esc(dt(s.criado_em)) + '</p>' +
+          (s.perto && s.perto.length ? '<p class="tiny muted">Perto: ' + s.perto.map(function (p) { return esc(p.nome) + ' (' + km(p.m) + ')'; }).join(', ') + '</p>' : '') +
+          '<div class="row"><button class="btn ghost sm" data-v="' + i + '">Ver no mapa</button>' + (est === 'pendente' ? '<button class="btn line sm" data-d="' + i + '">Duplicado</button><button class="btn line sm" data-r="' + i + '">Rejeitar</button><button class="btn sm" data-a="' + i + '">Aprovar</button>' : '') + '</div></div>';
+      }).join('');
+      var dec = function (s, d, extra) {
+        return ADM.rpc('app_admin_lugar_decidir', Object.assign({ p_id: s.id, p_decisao: d }, extra || {})).then(function () { toast(d === 'aprovar' ? 'Local aprovado — já aparece na pesquisa' : 'Registado'); LS.set('lug110', null); LUG116.admin(body); });
+      };
+      $$('[data-v]', L).forEach(function (b) { b.onclick = function () { var s = l[+b.dataset.v]; openExternal('https://www.openstreetmap.org/?mlat=' + s.lat + '&mlon=' + s.lon + '#map=18/' + s.lat + '/' + s.lon); }; });
+      $$('[data-d]', L).forEach(function (b) { b.onclick = function () { dec(l[+b.dataset.d], 'duplicado').catch(function (e) { toast(errMsg(e), true); }); }; });
+      $$('[data-r]', L).forEach(function (b) { b.onclick = function () {
+        var s = l[+b.dataset.r];
+        modal('<h2>Rejeitar «' + esc(s.nome) + '»</h2><label>Motivo</label><input id="lrM" maxlength="300" placeholder="Ex.: local não existe / posição errada"><div class="row" style="margin-top:12px"><button class="btn ghost" id="lrC">Cancelar</button><button class="btn" id="lrO">Rejeitar</button></div>', function (m) {
+          $('#lrC', m).onclick = closeModal;
+          $('#lrO', m).onclick = function () { var bb = this; busy(bb, true); dec(s, 'rejeitar', { p_motivo: $('#lrM', m).value.trim() }).then(closeModal).catch(function (e) { busy(bb, false); toast(errMsg(e), true); }); };
+        });
+      }; });
+      $$('[data-a]', L).forEach(function (b) { b.onclick = function () {
+        var s = l[+b.dataset.a];
+        modal('<h2>Aprovar local</h2><label>Nome</label><input id="laN" value="' + esc(s.nome) + '"><label>Tipo</label><input id="laT" value="' + esc(s.tipo) + '">' +
+          '<label>Outros nomes (separados por vírgula)</label><input id="laA" placeholder="Ex.: Barraca do João, Ponto do João">' +
+          '<div class="row" style="margin-top:12px"><button class="btn ghost" id="laC">Cancelar</button><button class="btn" id="laO">Aprovar</button></div>', function (m) {
+          $('#laC', m).onclick = closeModal;
+          $('#laO', m).onclick = function () {
+            var bb = this; busy(bb, true);
+            var al = $('#laA', m).value.split(',').map(function (x) { return x.trim(); }).filter(Boolean);
+            dec(s, 'aprovar', { p_nome: $('#laN', m).value.trim(), p_tipo: $('#laT', m).value.trim(), p_aliases: al }).then(closeModal).catch(function (e) { busy(bb, false); toast(errMsg(e), true); });
+          };
+        });
+      }; });
+    }).catch(function (e) {
+      var L = $('#lgL', body); if (!L) return;
+      L.innerHTML = '<div class="card"><p class="muted">' + (/Could not find the function|PGRST202/i.test((e && e.message) || '') || (e && e.status === 404)
+        ? 'O servidor ainda não tem as sugestões de lugares (falta aplicar mova_116b_sugerir_local.sql).' : esc(errMsg(e))) + '</p></div>';
+    });
+  }
+};
+
+/* ---------------- ganchos (embrulham o que já existe) ---------------- */
+(function () {
+  var set0 = LUG.set;
+  LUG.set = function (d) {
+    set0(d);
+    if (LUG.list && d && d.lugares) d.lugares.forEach(function (r, i) { var x = LUG.list[i]; if (x) { x.pop = +r[10] || 0; x.cat = r[11] || ''; x.fon = x.keys.map(LUG116.fon); } });
+  };
+  var load0 = LUG.load;
+  LUG.load = function () {   // cache do formato 1.1.0 (sem pop) → buscar já a lista nova
+    var c = LS.get('lug110', null);
+    if (c && c.d && c.d.lugares && c.d.lugares[0] && c.d.lugares[0].length < 11) { c.ts = 0; LS.set('lug110', c); }
+    return load0();
+  };
+  LUG.search = LUG116.search;
+
+  if (typeof chooseDest === 'function') {
+    var cd0 = chooseDest;
+    chooseDest = function (d) {
+      if (d && d.aprox && !d._ok && S.screen === 'passageiro' && MAPV.m && typeof pickDestOnMap === 'function') {
+        MAPV.setView(d, 17, false); pickDestOnMap();
+        $('#sb').innerHTML = '<h3 style="margin-top:4px">' + esc(d.name || 'Destino') + '</h3><p class="small muted">A posição deste local é aproximada. Mova o mapa para pôr o pino no sítio exacto.</p>' +
+          '<div class="row" style="margin-top:10px"><button class="btn ghost" id="pdNo">Voltar</button><button class="btn" id="pdOk">Confirmar destino</button></div>';
+        $('#pdNo').onclick = function () { pIdle(); };
+        $('#pdOk').onclick = function () { var c = MAPV.center(); cd0({ lat: c.lat, lon: c.lon, name: d.name, address: 'ajustado no mapa · ' + GEO.reverse(c), _ok: 1 }); };
+        return;
+      }
+      return cd0(d);
+    };
+  }
+
+  if (typeof openSearch === 'function') {
+    var os0 = openSearch;
+    openSearch = function (mode) {
+      os0(mode);
+      var el = $('#search'); if (!el) return;
+      var inp = mode === 'pick' ? $('#sA', el) : $('#sB', el), res = $('#sRes', el); if (!inp || !res) return;
+      var deco = function () {
+        var q = inp.value.trim();
+        if (!q || $('#lug116', res)) return;
+        var mine = /^save-/.test(mode) ? [] : LUG116.meus(q);
+        var top = document.createElement('div'); top.id = 'lug116';
+        top.innerHTML = mine.length ? '<div class="sec">Os seus lugares</div>' + mine.map(function (o, i) { return '<button class="place" data-m="' + i + '"><span class="ic">' + o.ic + '</span><span class="tx"><b>' + esc(o.x.name) + '</b><span>' + esc(o.x.address || '') + '</span></span></button>'; }).join('') + '<div class="sec">Lugares</div>' : '';
+        res.insertBefore(top, res.firstChild);
+        $$('[data-m]', top).forEach(function (b) { b.onclick = function () { LUG116.pick(mode, mine[+b.dataset.m].x); }; });
+        var foot = document.createElement('div'); foot.className = 'lug116-foot'; foot.style.cssText = 'padding:10px 4px 24px';
+        foot.innerHTML = (/^save-|^pick$/.test(mode) ? '' : '<button class="btn ghost" id="sgBtn">➕ Não encontra? Sugerir local</button>') +
+          '<p class="tiny muted center" style="margin-top:8px">Lugares: © colaboradores do OpenStreetMap (ODbL), Overture Maps, GeoNames, Wikidata, INE/OCHA, MISAU, MINEDH.</p>';
+        res.appendChild(foot);
+        if ($('#sgBtn', foot)) $('#sgBtn', foot).onclick = function () { LUG116.sugerir(q.replace(LUG116.PERTO, '')); };
+      };
+      try { new MutationObserver(deco).observe(res, { childList: true }); } catch (e) {}
+    };
+  }
+
+  if (SCREENS.adminPainel) {
+    var ap0 = SCREENS.adminPainel;
+    SCREENS.adminPainel = function () {
+      var mine = ADM.tab === 'lugares';
+      if (mine) ADM.tab = '__lugares';
+      ap0();
+      if (mine) ADM.tab = 'lugares';
+      var tabs = $('#admTabs'); if (!tabs) return;
+      var b = document.createElement('button'); b.dataset.t = 'lugares'; b.textContent = '📍 Lugares'; if (mine) { $$('#admTabs button').forEach(function (x) { x.classList.remove('on'); }); b.className = 'on'; }
+      b.onclick = function () { ADM.tab = 'lugares'; try { LIVE.adminStop(); } catch (e) {} MAPV.destroy(); clearTimeout(ADM.mt); go('admin'); };
+      tabs.appendChild(b);
+      if (mine && $('#admBody')) LUG116.admin($('#admBody'));
+    };
+  }
+  setTimeout(LUG116.despejar, 8000);
+})();
+
+/* ================= MOVAYAKO 1.1.6 — ecrãs para qualquer telemóvel (módulo isolado; só embrulha funções existentes) =================
+ *  • CAM116   câmara em ecrã inteiro: vídeo a cobrir o ecrã (object-fit: cover), guia oval (selfie) ou rectangular (documento),
+ *             botão de disparo grande (84 px) fixo em baixo dentro da zona segura, «Virar câmara» e «Cancelar» sempre visíveis,
+ *             depois da foto: «↺ Repetir» e «✅ Usar esta» como dois botões grandes; sem permissão: instruções grandes + «Tentar de novo».
+ *             Mantém os ids da 1.1.3 (#sV vídeo, #sShot disparo/usar, #sNo cancelar/repetir) e a mesma promessa {blob, done, fail}.
+ *  • Documentos/veículo/sugestões: tocar em «📷 Foto» oferece «Tirar foto agora» (câmara de trás, guia do documento) ou «Galeria / PDF».
+ *  • ACTBAR   nos ecrãs com mapa os botões principais saem da folha e ficam numa barra fixa em baixo (sempre visível, acima do teclado):
+ *             parceiro: «Está OFFLINE/ONLINE», código de recolha + «Iniciar viagem» / «Cheguei» / «Terminar viagem» + SOS;
+ *             passageiro: «Pedir …», «Cancelar pedido», «Tirar selfie e ver o código», código de recolha, «Pedir de novo», «Cancelar viagem».
+ *  • Folha inferior com alturas proporcionais ao ecrã (telemóveis pequenos continuam a ver o mapa).
+ *  • Janelas (modal): botões finais fixos em baixo da janela; janela nunca maior do que o ecrã visível.
+ *  • Teclado: visualViewport → a app encolhe acima do teclado e o campo com foco fica visível (também em WebView sem adjustResize).
+ *  • Botões principais das páginas (Entrar, Continuar, Submeter) ficam presos ao fundo enquanto se desloca o formulário.
+ */
+var UI116 = {
+  root: document.documentElement,
+  isSmall: function () { return (window.innerHeight || 700) < 700 || (window.innerWidth || 400) < 360; }
+};
+
+/* ---------------- teclado / viewport visível ---------------- */
+(function () {
+  var vv = window.visualViewport, last = -1;
+  var upd = function () {
+    var ih = window.innerHeight || 0, h = vv ? vv.height : ih, top = vv ? vv.offsetTop : 0;
+    var kb = Math.max(0, Math.round(ih - h - top));
+    if (kb < 60) kb = 0;                                   // barras do navegador a mexer não contam como teclado
+    if (kb !== last) { last = kb; UI116.root.style.setProperty('--kb', kb + 'px'); UI116.root.classList.toggle('kb-open', kb > 0); }
+    UI116.root.style.setProperty('--vvh', Math.round(h) + 'px');
+  };
+  if (vv) { vv.addEventListener('resize', upd); vv.addEventListener('scroll', upd); }
+  window.addEventListener('resize', upd); window.addEventListener('orientationchange', function () { setTimeout(upd, 300); });
+  upd();
+  // campo com foco: garantir que fica visível acima do teclado
+  document.addEventListener('focusin', function (e) {
+    var el = e.target; if (!el || !/^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName) || el.type === 'checkbox' || el.type === 'radio' || el.type === 'file') return;
+    setTimeout(function () {
+      if (document.activeElement !== el) return;
+      var r = el.getBoundingClientRect(), vh = vv ? vv.height : window.innerHeight;
+      if (r.bottom > vh - 70 || r.top < 0) { try { el.scrollIntoView({ block: 'center', behavior: 'smooth' }); } catch (x) { el.scrollIntoView(); } }
+    }, 350);
+  });
+})();
+
+/* ---------------- câmara em ecrã inteiro ---------------- */
+var CAM116 = {
+  stream: null,
+  cams: null,
+  stop: function () { if (CAM116.stream) { CAM116.stream.getTracks().forEach(function (t) { try { t.stop(); } catch (e) {} }); } CAM116.stream = null; SELFIE.stream = null; },
+  close: function () { CAM116.stop(); var o = $('#camfs'); if (o) o.remove(); document.documentElement.classList.remove('cam-open'); },
+  permSteps: function () {
+    return IS_APK
+      ? '<li>Abra as <b>Definições</b> do telemóvel</li><li><b>Apps</b> → <b>MOVAYAKO</b> → <b>Permissões</b></li><li><b>Câmara</b> → <b>Permitir</b></li><li>Volte aqui e toque em <b>Tentar de novo</b></li>'
+      : '<li>Toque no <b>cadeado 🔒</b> (ou ⓘ) ao lado do endereço, em cima</li><li><b>Permissões</b> → <b>Câmara</b> → <b>Permitir</b></li><li>Se não aparecer: Definições do Chrome → Definições de sites → Câmara</li><li>Volte aqui e toque em <b>Tentar de novo</b></li>';
+  },
+  // o = {titulo, aviso, botao, modo: 'selfie'|'doc'} → Promise<{blob, done(), fail(e)}>
+  open: function (o) {
+    o = o || {};
+    var doc = o.modo === 'doc';
+    return new Promise(function (resolve, reject) {
+      CAM116.close();
+      var facing = doc ? 'environment' : 'user', blob = null, state = 'abrir', tmo = null, settled = false;
+      var el = document.createElement('div'); el.id = 'camfs'; el.className = 'camfs ' + (doc ? 'doc' : 'user'); el.setAttribute('role', 'dialog'); el.setAttribute('aria-modal', 'true');
+      el.innerHTML =
+        '<div class="cv"><video id="sV" playsinline autoplay muted></video><img id="sI" class="pv hidden" alt="Pré-visualização da foto"><div class="guide" aria-hidden="true"></div></div>' +
+        '<div class="ctop"><button class="cbtn" id="sX" aria-label="Fechar a câmara">✕</button><div class="ctitle"><b>' + esc(o.titulo || (doc ? 'Fotografar documento' : 'Selfie de segurança')) + '</b>' + (doc ? '' : '<small>📷 Só câmara ao vivo — sem galeria</small>') + '</div>' +
+          (o.aviso ? '<button class="cbtn" id="sInfo" aria-label="Porquê esta foto?">ℹ️</button>' : '<span class="cbtn ghost" aria-hidden="true"></span>') + '</div>' +
+        (o.aviso ? '<div class="cnote hidden" id="sNote"><div>' + o.aviso + '</div><button class="btn" id="sNoteOk">Entendi</button></div>' : '') +
+        '<div class="cmsg" id="sM" role="status" aria-live="polite">' + (doc ? 'A abrir a câmara de trás…' : 'A abrir a câmara da frente…') + '</div>' +
+        '<div class="cperm hidden" id="sPerm"><div class="ic">📷</div><h2 id="sPermT">Sem permissão para a câmara</h2><p id="sPermP">A MOVAYAKO precisa da câmara ' + (doc ? 'para fotografar o documento.' : 'para a selfie de segurança (só câmara ao vivo, sem galeria).') + '</p>' +
+          '<ol id="sPermL">' + CAM116.permSteps() + '</ol><div class="cpb"><button class="btn" id="sRetry">🔄 Tentar de novo</button><button class="btn ghost" id="sNo2">Cancelar</button></div></div>' +
+        '<div class="cbot"><button class="cbtn wide" id="sNo" aria-label="Cancelar">Cancelar</button><button class="shutter" id="sShot" disabled aria-label="Tirar foto"><span class="lbl">📸</span></button>' +
+          '<button class="cbtn wide" id="sFlip" aria-label="Virar a câmara">🔄<span class="t">Virar</span></button></div>';
+      document.body.appendChild(el); document.documentElement.classList.add('cam-open');
+      var v = $('#sV', el), img = $('#sI', el), shot = $('#sShot', el), no = $('#sNo', el), msg = $('#sM', el), flip = $('#sFlip', el);
+      var setState = function (s) {
+        state = s; el.classList.toggle('pv', s === 'preview'); el.classList.toggle('perm', s === 'perm');
+        $('#sPerm', el).classList.toggle('hidden', s !== 'perm');
+        if (s === 'preview') { shot.innerHTML = '✅ ' + esc(o.botao || 'Usar esta'); shot.setAttribute('aria-label', o.botao || 'Usar esta foto'); no.textContent = '↺ Repetir'; no.setAttribute('aria-label', 'Repetir a foto'); }
+        else { shot.innerHTML = '<span class="lbl">📸</span>'; shot.setAttribute('aria-label', 'Tirar foto'); no.innerHTML = '<span class="ic">✕</span><span class="t">Cancelar</span>'; no.setAttribute('aria-label', 'Cancelar'); }
+      };
+      var cancel = function () { if (settled) return; settled = true; clearTimeout(tmo); CAM116.close(); var e = new Error('cancelado'); e.cancelled = true; reject(e); };
+      var start = function () {
+        CAM116.stop(); clearTimeout(tmo); shot.disabled = true; setState('abrir');
+        el.classList.toggle('user', facing === 'user');
+        msg.textContent = facing === 'user' ? 'A abrir a câmara da frente…' : 'A abrir a câmara de trás…';
+        var md = navigator.mediaDevices;
+        if (!md || !md.getUserMedia) {
+          $('#sPermT', el).textContent = 'A câmara não está disponível aqui';
+          $('#sPermP', el).textContent = 'Este navegador não deixa usar a câmara. Actualize a app MOVAYAKO ou abra-a no Chrome.';
+          $('#sPermL', el).innerHTML = '<li>Instale/actualize a app MOVAYAKO (Android)</li><li>Ou abra o endereço da app no <b>Chrome</b> actualizado</li>';
+          return setState('perm');
+        }
+        var big = doc ? { width: { ideal: 1600 }, height: { ideal: 1200 } } : { width: { ideal: 720 }, height: { ideal: 960 } };
+        tmo = setTimeout(function () { if (state === 'abrir') msg.textContent = 'A câmara está a demorar… Se não abrir, feche e toque de novo.'; }, 8000);
+        md.getUserMedia({ video: Object.assign({ facingMode: { ideal: facing } }, big), audio: false }).then(function (st) {
+          if (settled || !document.body.contains(el)) { st.getTracks().forEach(function (t) { t.stop(); }); return; }
+          CAM116.stream = st; SELFIE.stream = st; v.srcObject = st; clearTimeout(tmo);
+          var p = v.play && v.play(); if (p && p.catch) p.catch(function () {});
+          msg.textContent = doc ? 'Documento dentro do rectângulo, sem reflexos' : 'Cara dentro do oval, com luz';
+          shot.disabled = false; setState('live');
+          if (CAM116.cams == null && md.enumerateDevices) md.enumerateDevices().then(function (l) { CAM116.cams = l.filter(function (d) { return d.kind === 'videoinput'; }).length; }).catch(function () {});
+        }, function (e) {
+          clearTimeout(tmo);
+          var n = e && e.name;
+          if (n === 'NotAllowedError' || n === 'SecurityError' || n === 'PermissionDeniedError') {
+            $('#sPermT', el).textContent = 'Sem permissão para a câmara'; $('#sPermL', el).innerHTML = CAM116.permSteps();
+          } else if (n === 'NotReadableError' || n === 'TrackStartError' || n === 'AbortError') {
+            $('#sPermT', el).textContent = 'A câmara está ocupada';
+            $('#sPermP', el).textContent = 'Outra app (ou outra janela) está a usar a câmara.';
+            $('#sPermL', el).innerHTML = '<li>Feche a outra app que usa a câmara (WhatsApp, Câmara…)</li><li>Volte aqui e toque em <b>Tentar de novo</b></li>';
+          } else {
+            $('#sPermT', el).textContent = 'Não foi possível abrir a câmara';
+            $('#sPermP', el).textContent = facing === 'user' ? 'O telemóvel não deixou abrir a câmara da frente.' : 'O telemóvel não deixou abrir a câmara de trás.';
+            $('#sPermL', el).innerHTML = '<li>Toque em <b>Tentar de novo</b></li><li>Se continuar, reinicie o telemóvel e abra a MOVAYAKO outra vez</li>';
+          }
+          setState('perm');
+        });
+      };
+      no.onclick = function () {
+        if (state === 'preview') { blob = null; img.classList.add('hidden'); v.classList.remove('hidden'); setState('live'); msg.textContent = doc ? 'Documento dentro do rectângulo, sem reflexos' : 'Cara dentro do oval, com luz'; return; }
+        cancel();
+      };
+      $('#sX', el).onclick = cancel; $('#sNo2', el).onclick = cancel; $('#sRetry', el).onclick = start;
+      if ($('#sInfo', el)) $('#sInfo', el).onclick = function () { $('#sNote', el).classList.toggle('hidden'); };
+      if ($('#sNoteOk', el)) $('#sNoteOk', el).onclick = function () { $('#sNote', el).classList.add('hidden'); };
+      flip.onclick = function () {
+        if (CAM116.cams === 1) return toast('Este telemóvel só tem uma câmara.', true);
+        facing = facing === 'user' ? 'environment' : 'user'; start();
+      };
+      shot.onclick = function () {
+        if (state === 'preview' && blob) {
+          busy(shot, true); var b = blob;
+          resolve({ blob: b, done: function () { settled = true; CAM116.close(); }, fail: function (e) { busy(shot, false); toast(errMsg(e), true); } });
+          return;
+        }
+        var w = v.videoWidth, h = v.videoHeight; if (!w || !h) return toast('A câmara ainda não está pronta.', true);
+        var max = doc ? 1600 : 720, k = Math.min(1, max / Math.max(w, h)), c = document.createElement('canvas'); c.width = Math.round(w * k); c.height = Math.round(h * k);
+        c.getContext('2d').drawImage(v, 0, 0, c.width, c.height);
+        c.toBlob(function (bb) {
+          if (!bb || bb.size < 4000) return toast('A foto ficou escura ou vazia. Tente de novo com mais luz.', true);
+          blob = bb; img.src = URL.createObjectURL(bb); img.classList.remove('hidden'); v.classList.add('hidden');
+          img.classList.toggle('mirror', facing === 'user');
+          msg.textContent = doc ? 'Lê-se bem? Se não, repita.' : 'Ficou bem? A cara vê-se com clareza?';
+          setState('preview');
+        }, 'image/jpeg', doc ? 0.86 : 0.82);
+      };
+      start();
+    });
+  }
+};
+// a selfie (passageiro e parceiro) passa a usar a câmara em ecrã inteiro — mesma interface que a 1.1.3
+SELFIE.cam = function (o) { return CAM116.open({ titulo: o && o.titulo, aviso: o && o.aviso, botao: o && o.botao, modo: 'selfie' }); };
+SELFIE.stop = function () { CAM116.stop(); };
+
+/* ---------------- fotografias de documentos / veículo / sugestões: câmara ou galeria ---------------- */
+document.addEventListener('click', function (e) {
+  var lab = e.target && e.target.closest && e.target.closest('label');
+  if (!lab || e.target.tagName === 'INPUT') return;
+  var inp = lab.querySelector('input[type=file]');
+  if (!inp || !/image/.test(inp.accept || '') || inp.disabled) return;
+  e.preventDefault(); e.stopPropagation();
+  var isFace = inp.dataset.doc === 'foto_perfil', pdf = /pdf/.test(inp.accept);
+  var nome = inp.dataset.doc ? (DOC_LABEL[inp.dataset.doc] || 'Documento') : 'Fotografia';
+  modal('<h2>📷 ' + esc(nome) + '</h2><p class="muted small">Fotografe com boa luz, sem reflexos, com tudo legível.</p>' +
+    '<button class="btn" id="phCam">📸 Tirar foto agora</button><div style="height:10px"></div>' +
+    '<button class="btn dark" id="phGal">🖼️ Escolher da galeria' + (pdf ? ' ou PDF' : '') + '</button><div style="height:10px"></div>' +
+    '<button class="btn ghost" id="phNo">Cancelar</button>', function (m) {
+    $('#phNo', m).onclick = closeModal;
+    $('#phGal', m).onclick = function () { closeModal(); inp.click(); };
+    $('#phCam', m).onclick = function () {
+      closeModal();
+      CAM116.open({ modo: isFace ? 'selfie' : 'doc', titulo: nome, botao: 'Usar esta foto' }).then(function (r) {
+        try {
+          var f = new File([r.blob], (inp.dataset.doc || 'foto') + '-' + Date.now() + '.jpg', { type: 'image/jpeg' });
+          var dt = new DataTransfer(); dt.items.add(f); inp.files = dt.files;
+          r.done();
+          if (inp.onchange) inp.onchange({ target: inp }); else inp.dispatchEvent(new Event('change', { bubbles: true }));
+        } catch (x) { r.done(); toast('Não foi possível usar a foto aqui. Escolha «Galeria».', true); }
+      }, function (er) { if (er && !er.cancelled) toast(errMsg(er), true); });
+    };
+  });
+}, true);
+
+/* ---------------- janelas: botões finais presos ao fundo ---------------- */
+(function () {
+  var m0 = modal;
+  modal = function (html, onMount) {
+    return m0(html, function (m) {
+      try {
+        var box = m.querySelector('.box'), kids = Array.prototype.slice.call(box.children), tail = [];
+        for (var i = kids.length - 1; i >= 0; i--) {
+          var k = kids[i], isBtn = k.classList.contains('btn') || (k.classList.contains('row') && k.querySelector('.btn') && !k.querySelector('input,select,textarea'));
+          var spacer = k.tagName === 'DIV' && !k.className && !k.textContent.trim() && !k.children.length;
+          if (isBtn || (spacer && tail.length)) tail.unshift(k); else break;
+        }
+        while (tail.length && !tail[0].classList.contains('btn') && !tail[0].classList.contains('row')) tail.shift();
+        var real = tail.filter(function (k) { return k.classList.contains('btn') || k.classList.contains('row'); });
+        if (real.length > 2) tail = [real[real.length - 1]];   // lista de opções: só «Fechar/Voltar» fica preso ao fundo
+        if (tail.length && tail.length < kids.length) {
+          var f = document.createElement('div'); f.className = 'mfoot';
+          tail.forEach(function (k) { f.appendChild(k); });
+          box.appendChild(f); box.classList.add('has-foot');
+        }
+      } catch (e) {}
+      if (onMount) onMount(m);
+    });
+  };
+})();
+
+/* ---------------- barra de acções fixa nos ecrãs com mapa ---------------- */
+var ACTBAR = {
+  // por ordem de aparição na barra
+  SEL: ['#bOnline', '.pin-in', '#tPin', '#bSelfie', '#bNext', '#bReq', '#bAgain', '#bCancelTop', '#bCancel'],
+  bar: function () {
+    var mw = $('.mapwrap'); if (!mw || !$('#sb', mw)) return null;
+    var b = $('#actbar', mw);
+    if (!b) { b = document.createElement('div'); b.id = 'actbar'; b.className = 'actbar'; mw.appendChild(b); ACTBAR.watch(b, mw); }
+    return b;
+  },
+  watch: function (b, mw) {
+    var setH = function () { var h = b.children.length ? b.offsetHeight : 0; mw.style.setProperty('--abh', h + 'px'); mw.classList.toggle('has-actbar', h > 0); if (window.__sheetFit) window.__sheetFit(); };
+    b.__setH = setH;
+    if (window.ResizeObserver) { try { new ResizeObserver(setH).observe(b); } catch (e) {} }
+  },
+  relocate: function (full) {
+    var sb = $('#sb'), b = ACTBAR.bar(); if (!sb || !b) return;
+    var found = [];
+    ACTBAR.SEL.forEach(function (s) { $$(s, sb).forEach(function (x) { if (found.indexOf(x) < 0) found.push(x); }); });
+    if (!found.length && !full) return;
+    if (full) b.innerHTML = '';
+    found.forEach(function (x) { if (x.id) { var old = $('#' + x.id, b); if (old) old.remove(); } });
+    var row = null, sos = null;
+    found.forEach(function (x) {
+      var node = x;
+      if (x.id === 'bReq' && x.parentNode && x.parentNode.classList.contains('row')) node = x.parentNode;   // «Cancelar» + «Pedir …»
+      node.classList.add('ab-item');
+      if (x.id === 'bNext') {   // parceiro: SOS ao lado do botão principal
+        sos = $('#bDSOS', sb);
+        row = document.createElement('div'); row.className = 'row ab-row';
+        if (sos) { sos.classList.add('ab-sos'); row.appendChild(sos); var acts = sb.querySelector('.acts'); if (acts) acts.style.gridTemplateColumns = 'repeat(' + acts.children.length + ',1fr)'; }
+        row.appendChild(x); b.appendChild(row); return;
+      }
+      if (x.id === 'bCancel' || x.id === 'bCancelTop') x.classList.add('ab-sec');
+      b.appendChild(node);
+    });
+    if (b.__setH) b.__setH();
+  }
+};
+(function () {
+  var pending = false, obs;
+  var run = function (recs) {
+    var full = false, touched = false, sb = $('#sb');
+    recs.forEach(function (r) {
+      if (r.target === sb) { touched = true; if (r.removedNodes.length && r.addedNodes.length) full = true; }
+      else if (r.target && (r.target.classList && r.target.classList.contains('mapwrap') || r.target === document.getElementById('app'))) touched = true;
+    });
+    if (!touched) return;
+    ACTBAR.relocate(full);
+    if (obs) obs.takeRecords();   // ignorar as mudanças feitas por nós
+  };
+  try {
+    obs = new MutationObserver(function (recs) { if (pending) return; run(recs); });
+    var app0 = document.getElementById('app');
+    var attach = function () { if (document.getElementById('app')) obs.observe(document.getElementById('app'), { childList: true, subtree: true }); };
+    if (app0) attach(); else document.addEventListener('DOMContentLoaded', attach);
+  } catch (e) {}
+})();
+
+/* ---------------- folha inferior: alturas proporcionais ao ecrã ---------------- */
+(function () {
+  var mk0 = makeSheet, fa0 = fabsAbove;
+  makeSheet = function (el, snaps, start, onSnap) {
+    var orig = snaps.slice(), arr = snaps.slice();
+    var fit = function () {
+      var mw = el.parentNode, abh = mw ? (parseFloat(getComputedStyle(mw).getPropertyValue('--abh')) || 0) : 0;
+      var H = ((mw && mw.clientHeight) || window.innerHeight || 700) - abh;
+      orig.forEach(function (s, i) { arr[i] = s === 'max' ? 'max' : Math.max(150, Math.min(s, Math.round(H * 0.58))); });
+    };
+    fit();
+    var api = mk0(el, arr, start, onSnap);
+    window.__sheetFit = function () { if (!document.body.contains(el)) return; fit(); api.refresh(); };
+    return api;
+  };
+  fabsAbove = function (v) {
+    var mw = $('.mapwrap'), abh = mw ? (parseFloat(getComputedStyle(mw).getPropertyValue('--abh')) || 0) : 0;
+    fa0(v + abh);
+  };
+  window.addEventListener('resize', function () { if (window.__sheetFit) setTimeout(window.__sheetFit, 50); });
+})();
+
+/* ---------------- páginas: botão principal preso ao fundo ---------------- */
+(function () {
+  var CTA = ['#aGo', '#rNext', '#rSubmit', '#nGo', '#nSave', '#fbGo', '#wGo'];
+  var mark = function () { CTA.forEach(function (s) { var b = $(s); if (b && b.closest('.scroll')) b.classList.add('cta-sticky'); }); };
+  try { new MutationObserver(function () { mark(); }).observe(document.getElementById('app') || document.body, { childList: true }); } catch (e) {}
+})();
+
+setTimeout(function () { if (window.__MOVAYAKO) { window.__MOVAYAKO.CAM116 = CAM116; window.__MOVAYAKO.ACTBAR = ACTBAR; } }, 0);
+
+/* ======================================================================================
+ * MOVAYAKO 1.1.7 — viagem passo a passo (pedido do dono, 28/12/2026)
+ *   1. o parceiro ACEITA → a app do passageiro abre sozinha o passo «Selfie de segurança (obrigatória)» com o texto de consentimento;
+ *      não há «agora não»: ou tira a selfie, ou cancela a viagem;
+ *   2. selfie guardada (privada, ligada à viagem) → aparece logo o CÓDIGO DE RECOLHA em grande;
+ *   3. o parceiro chega, pede o código, escreve-o → ao 4.º algarismo o sistema confirma e INICIA a viagem (sem outro toque);
+ *   4. no destino o parceiro toca «Terminar viagem» (com confirmação; aviso automático ao chegar perto do destino) → avaliação.
+ *   Regra do cliente: mesmo que o servidor tenha a selfie desligada (mv_config_app selfie_obrigatoria=false), o código só é mostrado
+ *   depois de haver selfie desta viagem (app_viagem_selfie.verificado). O servidor continua a ser quem manda (app_seg_pin).
+ *   Só embrulha funções existentes (como os módulos 53 e 54); nenhum outro ficheiro foi editado.
+ * ====================================================================================== */
+var FLOW117 = {
+  ACEITE: ['aceite', 'motorista_a_caminho', 'motorista_chegou'],
+  CONSENT_V: '1.1.7-1',
+  verif: {},        // viagem → selfie confirmada no servidor (passageiro)
+  gateTrip: null,   // viagem com o passo da selfie aberto
+  pPrev: {}, dPrev: {}, arrived: {},
+  esc: function (s) { return esc(s == null ? '' : String(s)); },
+  consentHtml: function () {
+    return '<div class="g-consent" id="gConsent"><b>🔒 A sua selfie é confidencial</b>' +
+      '<p>É tirada ao vivo (sem galeria) e fica guardada <b>em privado, ligada a esta viagem</b>. O parceiro <b>não a vê</b> — só recebe «Passageiro verificado ✔».</p>' +
+      '<p>Só a gestão da MOVAYAKO e a polícia, numa investigação (com número de processo, nos termos da lei de Moçambique), a podem abrir — por exemplo depois de um SOS ou de uma queixa. Cada abertura fica registada.</p>' +
+      '<p>É apagada ao fim de ' + DIAS_SELFIE + ' dias, salvo queixa, SOS ou investigação.</p>' +
+      '<p class="g-agree">Ao tocar em «Concordo — tirar selfie» autoriza este uso. Se não concordar, pode cancelar a viagem.</p></div>';
+  },
+  stepsHtml: function (n) {
+    var L = ['<b>Selfie de segurança</b> <small>obrigatória</small>', 'Recebe o <b>código de recolha</b>', 'Quando o parceiro chegar, diga-lhe o código — <b>a viagem começa</b>', 'No destino, o parceiro <b>termina a viagem</b>'];
+    return '<ol class="g-steps">' + L.map(function (x, i) { return '<li class="' + (i < n ? 'done' : i === n ? 'on' : '') + '"><i>' + (i < n ? '✓' : i + 1) + '</i><span>' + x + '</span></li>'; }).join('') + '</ol>';
+  },
+  drvHtml: function (t) {
+    var d = t.driver || {}, v = d.vehicle || {};
+    if (!d.name && !v.plate) return '';
+    return '<div class="g-drv"><div class="g-av">' + FLOW117.esc(initials(d.name || '')) + '</div><div class="grow"><b>' + FLOW117.esc((d.name || '').split(' ')[0]) + '</b><small>' +
+      FLOW117.esc([(CAT[t.category_code] || {}).nome, [v.make, v.model].filter(Boolean).join(' '), v.colour].filter(Boolean).join(' · ')) + '</small></div>' +
+      (v.plate ? '<span class="plate">' + FLOW117.esc(v.plate) + '</span>' : '') + '</div>';
+  },
+  /* ---------------- passageiro: passo obrigatório da selfie ---------------- */
+  gateOpen: function () {
+    var t = S.trip;
+    if (S.screen !== 'viagem' || !t || FLOW117.ACEITE.indexOf(t.status) < 0) return;
+    if ($('#gSelfie') || $('#camfs')) return;
+    FLOW117.gateTrip = t.id;
+    var g = document.createElement('div'); g.className = 'gate117'; g.id = 'gSelfie';
+    g.setAttribute('role', 'dialog'); g.setAttribute('aria-modal', 'true'); g.setAttribute('aria-labelledby', 'gT');
+    g.innerHTML = '<div class="g-scroll"><div class="g-head"><div class="g-ok">✅</div><div><h2 id="gT">O parceiro aceitou a sua viagem</h2><p>Falta só um passo para receber o código de recolha.</p></div></div>' +
+      FLOW117.drvHtml(t) + FLOW117.stepsHtml(0) + FLOW117.consentHtml() + '</div>' +
+      '<div class="g-foot"><button class="btn" id="gGo">📸 Concordo — tirar selfie</button><button class="btn line" id="gCancel">✖ Cancelar viagem</button></div>';
+    document.body.appendChild(g);
+    document.documentElement.classList.add('gate-open');
+    $('#gGo', g).onclick = function () { FLOW117.gateShot(t); };
+    $('#gCancel', g).onclick = function () { cancelTrip('passageiro'); };
+    FLOW117.watch();
+  },
+  gateClose: function () {
+    var g = $('#gSelfie'); if (g) g.remove();
+    document.documentElement.classList.remove('gate-open');
+    FLOW117.gateTrip = null;
+  },
+  watch: function () {
+    clearInterval(FLOW117.wT);
+    FLOW117.wT = setInterval(function () {
+      var t = S.trip;
+      if (!$('#gSelfie')) { clearInterval(FLOW117.wT); return; }
+      if (S.screen !== 'viagem' || !t || t.id !== FLOW117.gateTrip || (FLOW117.ACEITE.indexOf(t.status) < 0 && !$('#gDone'))) { FLOW117.gateClose(); clearInterval(FLOW117.wT); }
+    }, 800);
+  },
+  gateShot: function (t) {
+    var b = $('#gGo');
+    SELFIE.take(t).then(function () {
+      FLOW117.verif[t.id] = true;
+      API.rpcOpt('app_selfie_consentimento', { p_trip_id: t.id, p_versao: FLOW117.CONSENT_V }, null).catch(function () {});   // pendente no servidor (mova_117): sem a função, ignora
+      if (b) busy(b, true);
+      return API.rpcOpt('app_seg_pin', { p_trip_id: t.id }, null).then(function (r) {
+        S.pins = S.pins || {}; S.pins[t.id] = r;
+        FLOW117.gateCode(t, r);
+      });
+    }, function (e) { if (e && !e.cancelled) toast(errMsg(e), true); })
+      .catch(function (e) { if (b) busy(b, false); toast(errMsg(e), true); });
+  },
+  gateCode: function (t, r) {
+    var g = $('#gSelfie'); if (!g) return;
+    if (!r || !r.pin) { FLOW117.gateClose(); toast('Selfie guardada. O código de recolha aparece no fundo do ecrã.'); return; }
+    g.innerHTML = '<div class="g-scroll"><div class="g-head"><div class="g-ok">🔐</div><div><h2 id="gT">Selfie guardada ✔</h2><p>Este é o seu código de recolha:</p></div></div>' +
+      '<div class="g-pin" id="gPin" aria-label="Código de recolha ' + FLOW117.esc(r.pin.split('').join(' ')) + '">' + FLOW117.esc(r.pin) + '</div>' +
+      '<p class="g-say">Quando o parceiro chegar e confirmar o seu nome, <b>diga-lhe este código</b>. Ele escreve-o na app dele e <b>a viagem começa</b>. Não o diga antes de estar junto do veículo.</p>' +
+      FLOW117.drvHtml(t) + FLOW117.stepsHtml(1) + '</div>' +
+      '<div class="g-foot"><button class="btn" id="gDone">Entendi — ver o mapa</button></div>';
+    $('#gDone', g).onclick = function () { FLOW117.gateClose(); if (S.screen === 'viagem') { try { go('viagem'); } catch (e) {} } };
+  },
+  // regra do cliente: código só depois da selfie desta viagem (mesmo com a selfie desligada no servidor)
+  pinCheck: function (ro, id, r) {
+    if (!id || !r || !r.pin || r.selfie_necessaria || r.confirmado || FLOW117.verif[id]) return r;
+    return ro.call(API, 'app_viagem_selfie', { p_trip_id: id }, null).then(function (v) {
+      if (v && v.verificado === false) return { pin: null, confirmado: !!r.confirmado, selfie_necessaria: true, cliente: true, mensagem: 'Tire uma selfie de segurança para ver o código de recolha.' };
+      if (v && v.verificado) FLOW117.verif[id] = true;
+      return r;
+    }, function () { return r; });
+  },
+  /* ---------------- parceiro ---------------- */
+  partner: function () {
+    var t = S.drv && S.drv.active_trip;
+    if (!t) return;
+    var prev = FLOW117.dPrev[t.id]; FLOW117.dPrev[t.id] = t.status;
+    if (prev && prev !== t.status && t.status === 'em_andamento') { toast('✅ Código certo — a viagem começou.'); try { navigator.vibrate && navigator.vibrate(120); } catch (e) {} }
+    var b = $('#bNext'), pin = $('#dPin'), c = (SELFIE.part || {})[t.id] || {};
+    if (pin && b && (t.status === 'motorista_chegou' || t.status === 'passageiro_recolhido')) {
+      if (!b.disabled && !b.__l117) { b.innerHTML = '🔐 Confirmar código e iniciar'; b.__l117 = 1; }
+      var box = pin.closest('.pin-in');
+      if (box) {
+        var st = $('.pin-st', box); if (!st) { st = document.createElement('small'); st.className = 'pin-st'; box.appendChild(st); }
+        var txt = c.ok ? '✔ Passageiro verificado — peça-lhe o código.' : '⏳ O passageiro está a fazer a selfie; o código aparece-lhe a seguir.';
+        if (st.textContent !== txt) { st.textContent = txt; st.classList.toggle('ok', !!c.ok); }
+        var lb = $('label', box); if (lb && !lb.__l117) { lb.textContent = '🔐 Código de recolha (4 algarismos) — o sistema confirma sozinho'; lb.__l117 = 1; }
+      }
+      if (FLOW117.pinErrAt && Date.now() - FLOW117.pinErrAt < 6000 && !pin.value) pin.classList.add('err');
+      if (!pin.__a117) {
+        pin.__a117 = 1;
+        pin.addEventListener('input', function () {
+          pin.classList.remove('err');
+          var v = pin.value.replace(/\D/g, '').slice(0, 4);
+          if (v.length !== 4) return;
+          clearTimeout(FLOW117.autoT);
+          FLOW117.autoT = setTimeout(function () {
+            var bb = $('#bNext');
+            if (bb && !bb.disabled && pin.value.replace(/\D/g, '').length === 4 && S.dPinVal === v) { try { pin.blur(); } catch (e) {} bb.click(); }
+          }, 350);
+        });
+      }
+    }
+    if (b && t.status === 'em_andamento' && b.__c117 !== t.id) {
+      b.__c117 = t.id; var o = b.onclick;
+      b.onclick = function () { var self = this; FLOW117.confirmEnd(t, function () { o && o.call(self); }); };
+    }
+    if (t.status === 'em_andamento' && t.destination && S.me) {
+      var dist = haversine(S.me, t.destination), near = dist <= 250;
+      if (b) b.classList.toggle('arrive', near);
+      var sb = $('#sb'), ban = $('#dArrive');
+      if (near && sb && !ban) { ban = document.createElement('div'); ban.id = 'dArrive'; ban.className = 'arrive-ban'; ban.innerHTML = '📍 <b>Chegou ao destino.</b> Quando o passageiro sair, toque em «Terminar viagem».'; sb.insertBefore(ban, sb.firstChild && sb.firstChild.nextSibling); }
+      if (!near && ban) ban.remove();
+      if (near && !FLOW117.arrived[t.id]) { FLOW117.arrived[t.id] = 1; toast('📍 Chegou ao destino — termine a viagem quando o passageiro sair.'); try { navigator.vibrate && navigator.vibrate([150, 80, 150]); } catch (e) {} }
+    }
+  },
+  confirmEnd: function (t, yes) {
+    var far = S.me && t.destination ? haversine(S.me, t.destination) : 0;
+    modal('<h2>🏁 Terminar a viagem?</h2><p class="small">Confirme que o passageiro chegou ao destino' + (t.destination_address ? ': <b>' + FLOW117.esc(t.destination_address) + '</b>' : '') + '.</p>' +
+      (far > 600 ? '<div class="pill warn" style="margin:4px 0 10px;white-space:normal">⚠️ Ainda está a ' + km(Math.round(far)) + ' do destino.</div>' : '') +
+      '<button class="btn ok" id="eYes">🏁 Sim, terminar viagem</button><button class="btn ghost" id="eNo" style="margin-top:8px">Ainda não</button>', function (m) {
+      $('#eNo', m).onclick = closeModal;
+      $('#eYes', m).onclick = function () { closeModal(); yes(); };
+    });
+  },
+  pinResult: function (r) {
+    if (!(r && r.exige && !r.ok)) return;
+    var p = $('#dPin'); if (p) { p.value = ''; p.classList.add('err'); }
+    S.dPinVal = ''; FLOW117.pinErrAt = Date.now();
+  }
+};
+
+/* ---------------- ligações às funções existentes ---------------- */
+(function () {
+  var ro = API.rpcOpt, rp = API.rpc;
+  API.rpcOpt = function (fn, args, fb) {
+    var p = ro.apply(API, arguments);
+    if (fn === 'app_seg_pin' && S.role !== 'motorista') return p.then(function (r) { return FLOW117.pinCheck(ro, args && args.p_trip_id, r); });
+    if (fn === 'app_seg_confirmar_pin') return p.then(function (r) { FLOW117.pinResult(r); return r; });
+    return p;
+  };
+  // passageiro: aviso quando o parceiro confirma o código (viagem começa)
+  API.rpc = function (fn, args) {
+    var p = rp.apply(API, arguments);
+    if (fn === 'app_active_trip' && args && args.p_role === 'passageiro') p = p.then(function (t) {
+      if (t && t.id) {
+        var prev = FLOW117.pPrev[t.id]; FLOW117.pPrev[t.id] = t.status;
+        if (prev && FLOW117.ACEITE.indexOf(prev) >= 0 && (t.status === 'em_andamento' || t.status === 'passageiro_recolhido')) { toast('✅ Código confirmado — a viagem começou. Boa viagem!'); try { navigator.vibrate && navigator.vibrate(120); } catch (e) {} }
+      }
+      return t;
+    });
+    return p;
+  };
+  // o cartão «selfie necessária» é desenhado → abre o passo obrigatório
+  var pb = SELFIE.pinBoxHtml;
+  SELFIE.pinBoxHtml = function () { setTimeout(FLOW117.gateOpen, 0); return pb.apply(SELFIE, arguments); };
+  // a selfie tirada pelo botão do fundo também conta como verificada
+  var tk = SELFIE.take;
+  SELFIE.take = function (t) { return tk.apply(SELFIE, arguments).then(function (x) { if (t && t.id) FLOW117.verif[t.id] = true; return x; }); };
+  var dr = dRender;
+  dRender = function () { var x = dr.apply(this, arguments); try { FLOW117.partner(); } catch (e) { console.warn('1.1.7', e); } return x; };
+})();
+
+/* ---------------- 1.1.7 ecrãs: mais botões presos ao fundo ---------------- */
+(function () {
+  var CTA = ['#dSave'];
+  var mark = function () { CTA.forEach(function (s) { var b = $(s); if (b && b.closest('.scroll') && !b.classList.contains('cta-sticky')) b.classList.add('cta-sticky'); }); };
+  try { new MutationObserver(mark).observe(document.getElementById('app') || document.body, { childList: true }); } catch (e) {}
+})();
+
+/* avisos (toast): nunca tapam os botões do fundo — com barra de acções / passo / rodapé aparecem em cima, e deixam passar os toques */
+(function () {
+  var t0 = toast;
+  toast = function () {
+    var x = t0.apply(this, arguments), el = $('#toast');
+    if (el) { var ab = $('#actbar'); el.classList.toggle('top117', !!((ab && ab.children.length) || $('.mapwrap #sb') || $('#gSelfie') || $('.pfoot117') || $('.camfs'))); }
+    return x;
+  };
+})();
+
+/* «Enviar avaliação» num rodapé fixo da página (o «sticky» dentro do cartão não chegava ao fundo do ecrã com o telemóvel deitado) */
+var PFOOT117 = function (ids) {
+  var pgEl = $('.page'), sc = $('.scroll', pgEl || document); if (!pgEl || !sc) return;
+  var f = $('.pfoot117', pgEl); if (!f) { f = document.createElement('div'); f.className = 'pfoot117'; pgEl.appendChild(f); }
+  ids.forEach(function (id) { var b = $('#' + id, sc); if (b) { b.classList.remove('cta-sticky'); b.style.marginTop = ''; f.appendChild(b); } });
+};
+(function () {
+  var av = SCREENS.avaliar;
+  SCREENS.avaliar = function () { var x = av.apply(this, arguments); try { PFOOT117(['rGo']); } catch (e) {} return x; };
+})();
+
+setTimeout(function () { if (window.__MOVAYAKO) window.__MOVAYAKO.FLOW117 = FLOW117; }, 0);
+
 /* ---------------- arranque ---------------- */
 window.addEventListener('error', function (e) { console.error('Erro', e.message); });
+INVITE.capture();
 UPD.init(); RCFG.load(); LUG.load(); CITY.load();
-window.__MOVAYAKO = { VEH: VEH, CONTACT: CONTACT, ADM: ADM, LUG: LUG, SELFIE: SELFIE, UPD: UPD, S: S, API: API, go: go, SAFE: SAFE, TRIPWATCH: TRIPWATCH, sosModal: sosModal, CFG: function () { return CFG; }, version: VERSION, MAPV: MAPV, FLEET: FLEET, CITY: CITY, GEO: GEO, DRV: DRV, MISSING: MISSING, RING: RING, CONTA: CONTA, LIVE: LIVE, MSG: MSG, PSELF: PSELF, COFRE: COFRE, POLADM: POLADM, PDFX: PDFX, NEAR: NEAR, MAPST: MAPST };
-if (!CFG.supabaseUrl || !CFG.supabaseAnonKey) { go('escolha'); setTimeout(function () { toast('Servidor por configurar. Mantenha o dedo 2 s sobre o logótipo.', true); }, 400); }
+window.__MOVAYAKO = { VEH: VEH, CONTACT: CONTACT, ADM: ADM, LUG: LUG, SELFIE: SELFIE, UPD: UPD, S: S, API: API, go: go, SAFE: SAFE, TRIPWATCH: TRIPWATCH, sosModal: sosModal, CFG: function () { return CFG; }, version: VERSION, MAPV: MAPV, FLEET: FLEET, CITY: CITY, GEO: GEO, DRV: DRV, MISSING: MISSING, RING: RING, CONTA: CONTA, LIVE: LIVE, MSG: MSG, PSELF: PSELF, COFRE: COFRE, POLADM: POLADM, PDFX: PDFX, NEAR: NEAR, MAPST: MAPST, WALLET: WALLET, INVITE: INVITE, LIVESHARE: LIVESHARE, SAFECARD: SAFECARD, REV: REV, PRICE: PRICE, PAYINFO: PAYINFO };
+if (LIVESHARE.token() && CFG.supabaseUrl) LIVESHARE.follow(LIVESHARE.token());   // 1.1.4: página pública «acompanhar viagem» (sem conta)
+else if (!CFG.supabaseUrl || !CFG.supabaseAnonKey) { go('escolha'); setTimeout(function () { toast('Servidor por configurar. Mantenha o dedo 2 s sobre o logótipo.', true); }, 400); }
 else if (S.role && API.session) boot();
 else if (S.role) go('auth');
 else go('escolha');

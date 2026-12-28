@@ -2,7 +2,10 @@
 <html lang="pt-MZ">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1, user-scalable=no">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://ypletdnmvnaqtimlsjdb.supabase.co https://tiles.openfreemap.org https://tile.openstreetmap.org https://ibasemaps-api.arcgis.com https://*.arcgis.com https://api.maptiler.com; font-src 'self' data: https://tiles.openfreemap.org; connect-src 'self' https://ypletdnmvnaqtimlsjdb.supabase.co wss://ypletdnmvnaqtimlsjdb.supabase.co https://tiles.openfreemap.org https://tile.openstreetmap.org https://photon.komoot.io https://api.openrouteservice.org https://ibasemaps-api.arcgis.com https://*.arcgis.com https://api.maptiler.com; worker-src 'self' blob:; child-src 'self' blob:; media-src 'self' blob: data:; manifest-src 'self'; frame-src 'none'; object-src 'none'; base-uri 'self'; form-action 'self'; upgrade-insecure-requests">
+<meta name="referrer" content="strict-origin-when-cross-origin">
+<meta http-equiv="X-Content-Type-Options" content="nosniff">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1, user-scalable=no, interactive-widget=resizes-content">
 <meta name="theme-color" content="#f2f3f5">
 <meta name="description" content="MOVAYAKO — viagens de carro, moto e txopela em Chimoio">
 <title>MOVAYAKO</title>
@@ -12,17 +15,17 @@
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="MOVAYAKO">
-<link rel="stylesheet" href="vendor/maplibre-gl.css">
-<link rel="stylesheet" href="style.css">
-<script>try{var t=JSON.parse(localStorage.getItem('mv_theme')||'"auto"'),d=t==='escuro'||(t==='auto'&&matchMedia('(prefers-color-scheme: dark)').matches);if(d)document.documentElement.className='dark';var A={azul:'#1463ff',verde:'#0e9f57',laranja:'#ea6a0a',roxo:'#7b3fe4',rosa:'#d6246e'},a=A[JSON.parse(localStorage.getItem('mv_accent')||'""')];if(a)document.documentElement.style.setProperty('--brand',a)}catch(e){}</script>
+<link rel="stylesheet" href="vendor/maplibre-gl.css" integrity="sha384-MinO0mNliZ3vwppuPOUnGa+iq619pfMhLVUXfC4LHwSCvF9H+6P/KO4Q7qBOYV5V">
+<link rel="stylesheet" href="style.css" integrity="sha384-4mJLrM0FgqXAF0zAmti17cOZkeZQX0GI9HcTrRhJWXBeFDN3QVxylpY9dhQikqXB">
+<script src="theme.js" integrity="sha384-Skh9fiS9zHE0VDFTy5vSzjkzru7W8JwnOsOQupfjNdiekNL3k/wStEGbx4439/Hg"></script>
 </head>
 <body>
 <div id="app"></div>
-<script src="config.js"></script>
-<script src="icons.js"></script>
-<script src="lugares.js"></script>
-<script src="vendor/maplibre-gl.js"></script>
-<script>(function(){var ok=false;try{var c=document.createElement('canvas');ok=!!(window.WebGLRenderingContext&&(c.getContext('webgl')||c.getContext('experimental-webgl')))}catch(e){}if(!ok){document.write('<link rel="stylesheet" href="vendor/leaflet.css"><script src="vendor/leaflet.js"><\/script>')}})();</script>
-<script src="app.js"></script>
+<script src="config.js" integrity="sha384-jYMqdLi9JbrjXIqJ2ny13X70FB/oczcV2ewDd34hgZUURYY77GLOcEjA2j8iIaYo"></script>
+<script src="icons.js" integrity="sha384-scN3U0IHeJaFjR50QdZojCEnDqQMQxQUrVi3wILsQbmxVx7K0yHaHql7p3MNhnzE"></script>
+<script src="lugares.js" integrity="sha384-aHjB8CRq6OcXVJ6OawWu8XbCHzzedsMruW1iKcfZcKVO9LdM0Z0i00BF9naMIaAV"></script>
+<script src="vendor/maplibre-gl.js" integrity="sha384-SYKAG6cglRMN0RVvhNeBY0r3FYKNOJtznwA0v7B5Vp9tr31xAHsZC0DqkQ/pZDmj"></script>
+<script src="glcheck.js" integrity="sha384-pKmH0VHjp62LXUNyzY7jX66rnZnk+6C6hNoO2jIonkDtHnG1se/ZC/Fa8djchqXQ"></script>
+<script src="app.js" integrity="sha384-r2SI4PI5qtNyDB8V/QlgZw9mws/xXk9gJ7WJblzEmB2np6LUkhWG2MZ4CfyQaxSD"></script>
 </body>
 </html>

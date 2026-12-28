@@ -1,0 +1,2 @@
+/* MOVAYAKO: sem WebGL usa Leaflet (ficheiros locais com SRI) */
+(function(){var ok=false;try{var c=document.createElement('canvas');ok=!!(window.WebGLRenderingContext&&(c.getContext('webgl')||c.getContext('experimental-webgl')))}catch(e){}if(!ok){document.write('<link rel="stylesheet" href="vendor/leaflet.css" integrity="sha384-Eg+NzzpxiHf8n8FR0ootH/p/s0a33ljAFe4AqhcVbsQfR/WmVsHNIR1Uh37E0omq"><script src="vendor/leaflet.js" integrity="sha384-cxOPjt7s7Iz04uaHJceBmS+qpjv2JkIHNVcuOrM+YHwZOmJGBXI00mdUXEq65HTH"><\/script>')}})();

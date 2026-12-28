@@ -1,0 +1,2 @@
+/* MOVAYAKO: tema antes de desenhar (fora do HTML para a política CSP não precisar de 'unsafe-inline') */
+try{var t=JSON.parse(localStorage.getItem('mv_theme')||'"auto"'),d=t==='escuro'||(t==='auto'&&matchMedia('(prefers-color-scheme: dark)').matches);if(d)document.documentElement.className='dark';var A={azul:'#1463ff',verde:'#0e9f57',laranja:'#ea6a0a',roxo:'#7b3fe4',rosa:'#d6246e'},a=A[JSON.parse(localStorage.getItem('mv_accent')||'""')];if(a)document.documentElement.style.setProperty('--brand',a)}catch(e){}

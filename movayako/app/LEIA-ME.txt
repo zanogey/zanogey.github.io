@@ -1,4 +1,4 @@
-MOVAYAKO 1.1.3 — app web publicada (PWA) + fonte das actualizações automáticas do APK
+MOVAYAKO 1.1.7 — app web publicada (PWA) + fonte das actualizações automáticas do APK
 1) Publicar o conteúdo desta pasta em https://zanogey.github.io/movayako/app/ (substitui a 1.0.2/1.0.3). NÃO publicado por Hark.
 2) version.json diz a versão publicada. O APK 1.1.0 (ou posterior) abre esta app publicada quando há Internet e version.json
    tem "apk_shell": 1 e uma versão igual ou superior à do APK; sem Internet abre a cópia incluída no APK.
